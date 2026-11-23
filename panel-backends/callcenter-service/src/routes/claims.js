@@ -8,7 +8,7 @@ import {
 } from '../constants.js';
 import {
     nextClaimIds, insertClaim, updateIntimation, findClaimRow, setClaimFields, toClaim, toListItem, completeStage, audit,
-    addEvent, listEvents, getDoc, putDoc,
+    addEvent, listEvents, getDoc, putDoc, completedStages,
 } from '../models/claimModel.js';
 import { insertCommunication } from '../models/communicationModel.js';
 import { adminClaim } from '../services/adminClient.js';
@@ -340,11 +340,9 @@ router.patch('/claims/:id', can(MODULES.intimation, 'edit'), (req, res) => {
     const actor = actorOf(req);
     transaction(() => {
         if (req.body?.intimation) {
+            // A submitted intimation is a completed step: view only.
+            if (row.status !== 'Draft') throw conflict('The intimation is submitted; it can only be viewed now.');
             const next = cleanIntimation(req.body.intimation);
-            if (row.status !== 'Draft') {
-                const missing = missingRequired(next);
-                if (missing.length) throw badRequest(`${missing[0]} is required.`, { missing });
-            }
             updateIntimation(row.id, next);
             audit(row.id, row.status === 'Draft' ? 'Draft saved' : 'Intimation updated', null, actor);
         }
@@ -582,6 +580,8 @@ router.get('/claims/:id/details', can(MODULES.details), (req, res) => {
 router.put('/claims/:id/details', can(MODULES.details, 'edit'), (req, res) => {
     const row = loadClaim(req);
     if (row.status === 'Draft') throw badRequest('Submit the intimation first.');
+    // Claim Details done (Next) = a completed step: view only.
+    if (completedStages(row.id)['claim-details']) throw conflict('Claim Details is completed; it can only be viewed now.');
     const values = cleanValues(req.body?.values ?? {});
     const actor = actorOf(req);
     const saved = transaction(() => {

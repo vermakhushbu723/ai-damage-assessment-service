@@ -257,6 +257,7 @@ try {
 
     r = await AG2.post(`/claims/${claimId}/submit`, { intimation: intimation() });
     check('submit -> Open, pushed to Admin, handler auto-allocated by the Admin rule, next step Claim Details', r.status === 200 && r.data.status === 'Open' && r.data.sync.pushedToAdmin && !!r.data.handlerId && r.data.stage === 'claim-details', r.data); // Service Provider: Handler Allocation -> Claim Details
+    check('submitted intimation is view only (edit -> 409), link settings still saved', (await AG2.patch(`/claims/${claimId}`, { intimation: { insuredName: 'Changed' } })).status === 409 && (await AG2.patch(`/claims/${claimId}`, { link: { autoReminder: true } })).status === 200);
     const firstHandler = r.data.handlerId;
     check('stage tracker: intimation + handler allocation done', r.data.stages.filter((s) => s.done).map((s) => s.key).join() === 'intimation,handler-allocation', r.data.stages);
     check('submit twice -> 409', (await AG2.post(`/claims/${claimId}/submit`)).status === 409);
@@ -324,6 +325,7 @@ try {
     r = await H.put(`/claims/${claimId}/details`, { values: { ...r.data.values }, complete: true });
     check('journey steps: Intimation > Handler Allocation > Claim Details > AI ILA > Handler ILA > FLA > Survey Fee Bill', r.data.claim.stages.map((s) => s.label).join(' > ') === 'Intimation > Handler Allocation > Claim Details > AI ILA > Handler ILA > FLA > Survey Fee Bill', r.data.claim.stages.map((s) => s.label));
     check('Next completes Claim Details -> AI ILA', r.data.claim.stage === 'ai-ila' && r.data.claim.stages.find((s) => s.key === 'claim-details').done, r.data.claim?.stage);
+    check('completed Claim Details is view only (PUT -> 409)', (await H.put(`/claims/${claimId}/details`, { values: { odometerReadings: '1' } })).status === 409);
     r = await H.get(`/claims/${claimId}/info`);
     check('Claim Information prefilled (claim, survey, vehicle, insured)', r.data.values.claimNumber === claimNo && r.data.values.finalSurveyorName === 'Suresh Sharma' && r.data.values.registrationNumber === 'DL 01 AB 1234' && r.data.values.driverName === 'Amit Kumar', r.data.values);
     r = await H.put(`/claims/${claimId}/info`, { values: { ...r.data.values, ncbStatus: '20%', investigationRequired: 'No' } });
