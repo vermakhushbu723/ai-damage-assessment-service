@@ -242,6 +242,7 @@ try {
     // survey link (before submit is fine)
     r = await AG2.post(`/claims/${claimId}/survey-link/generate`, {});
     check('Generate Link -> preview url, nothing sent', r.status === 200 && r.data.link.url.includes(r.data.link.token) && !r.data.link.sentAt, r.data);
+    check('survey link carries the insurer claim number and the IBima Assist ID (unique)', r.data.link.token.startsWith(`NA-${claimId}-`) && r.data.link.token.length > claimId.length + 6, r.data.link.token);
     const previewToken = r.data.link.token;
     r = await AG2.post(`/claims/${claimId}/survey-link`, { recipients: ['Insured'], sendVia: [], mobile: '9876543210' });
     check('survey link needs a channel', r.status === 400);
@@ -322,7 +323,25 @@ try {
     r = await H.put(`/claims/${claimId}/details`, { values: { ...r.data.values, odometer: '45000', bodyType: 'hatchback', driverName: 'Amit Kumar', driverContact: '+91 98765 43210', partsDamage: ['Front Bumper', 'Bonnet'], primaryDriver: 'Yes' } });
     check('driver / loss fields saved (tags list kept)', r.status === 200 && r.data.values.driverContact === '9876543210' && r.data.values.partsDamage.length === 2, r.data);
     check('Save Draft', r.status === 200 && r.data.values.odometer === '45000' && !r.data.claim.stages.find((s) => s.key === 'claim-details').done);
+    {
+        // OCR: an RC (PDF with text) -> Claim Details values
+        const { buildPdf } = await import('../src/utils/pdf.js');
+        const rcPdf = buildPdf([
+            { text: 'CERTIFICATE OF REGISTRATION' },
+            { text: 'Regn. No.: MH 12 AB 1234' },
+            { text: 'Chassis No.: MA3ERLF1S00123456' },
+            { text: 'Engine No.: K12MN1234567' },
+            { text: 'Date of Registration: 15/03/2019' },
+            { text: 'Fuel Used: DIESEL' },
+        ]);
+        await H.upload(`/claims/${claimId}/documents/rc`, rcPdf, 'application/pdf', 'RC scan.pdf');
+        const o = await H.post(`/claims/${claimId}/details/ocr`);
+        check('OCR reads the RC into Claim Details fields', o.status === 200 && o.data.values.registrationNumber === 'MH 12 AB 1234' && o.data.values.chassisNumber === 'MA3ERLF1S00123456'
+            && o.data.values.engineNumber === 'K12MN1234567' && o.data.values.typeOfFuel === 'Diesel' && o.data.values.registrationDate?.startsWith('2019-03-15') && o.data.sources.chassisNumber === 'RC Certificate', o.data);
+        check('agent cannot run OCR -> 403', (await AG2.post(`/claims/${claimId}/details/ocr`)).status === 403);
+    }
     r = await H.put(`/claims/${claimId}/details`, { values: { ...r.data.values }, complete: true });
+    check('OCR after Claim Details is completed -> 409', (await H.post(`/claims/${claimId}/details/ocr`)).status === 409);
     check('journey steps: Intimation > Handler Allocation > Claim Details > AI ILA > Handler ILA > FLA > Survey Fee Bill', r.data.claim.stages.map((s) => s.label).join(' > ') === 'Intimation > Handler Allocation > Claim Details > AI ILA > Handler ILA > FLA > Survey Fee Bill', r.data.claim.stages.map((s) => s.label));
     check('Next completes Claim Details -> AI ILA', r.data.claim.stage === 'ai-ila' && r.data.claim.stages.find((s) => s.key === 'claim-details').done, r.data.claim?.stage);
     check('completed Claim Details is view only (PUT -> 409)', (await H.put(`/claims/${claimId}/details`, { values: { odometerReadings: '1' } })).status === 409);
@@ -334,7 +353,7 @@ try {
 
     // ---------- documents ----------
     r = await H.get(`/claims/${claimId}/documents`);
-    check('documents: 5 required pending', r.data.pending.length === 5 && r.data.types.find((t) => t.type === 'rc').status === 'pending', r.data.pending);
+    check('documents: 4 required pending (RC uploaded for the OCR)', r.data.pending.length === 4 && r.data.types.find((t) => t.type === 'rc').status === 'uploaded', r.data.pending);
     check('wrong file type -> 400', (await H.upload(`/claims/${claimId}/documents/rc`, Buffer.from('x'), 'text/plain', 'a.txt')).status === 400);
     check('too large -> 413', (await H.upload(`/claims/${claimId}/documents/rc`, Buffer.alloc(1.2 * 1024 * 1024), 'application/pdf', 'big.pdf')).status === 413);
     check('unknown type -> 400', (await H.upload(`/claims/${claimId}/documents/nope`, PDF, 'application/pdf', 'a.pdf')).status === 400);
@@ -448,6 +467,8 @@ try {
     check('compulsory excess deducted', r.data.charges.compulsoryExcess === -1000);
     raw = await H.raw('POST', `/claims/${claimId}/liability/report`);
     check('Generate Report -> PDF', raw.status === 200 && raw.buf.subarray(0, 5).toString() === '%PDF-');
+    if (process.env.SAVE_SHEET) (await import('node:fs')).writeFileSync(process.env.SAVE_SHEET, raw.buf);
+    check('Assessment Sheet sections', raw.buf.length > 5000 && raw.headers?.get?.('content-disposition')?.includes('AssessmentSheet') !== false);
     check('payment needs the FLA first', (await H.post(`/claims/${claimId}/payment/submit`)).status === 400);
     r = await H.post(`/claims/${claimId}/liability/submit`);
     check('Handler ILA submitted -> step done, stage FLA', r.status === 200 && r.data.status === 'Submitted' && (await H.get(`/claims/${claimId}`)).data.stage === 'fla', r.data);

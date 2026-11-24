@@ -13,6 +13,7 @@ import { syncClaim } from '../services/sync.js';
 import { currentDocuments } from './documents.js';
 import { activeAssignment } from './assignment.js';
 import { sendPdf } from '../utils/pdf.js';
+import { buildAssessmentSheet } from '../services/assessmentSheet.js';
 import { fmtDate, fmtDateTime, inr, inr2 } from '../utils/format.js';
 import { loadClaim } from './claims.js';
 
@@ -171,30 +172,36 @@ router.put(`${KIND_PATH}/charges`, canKind('edit'), (req, res) => {
     res.json(liabilityState(row, kind));
 });
 
-function liabilityPdf(res, row, kind) {
-    const s = liabilityState(row, kind);
-    const c = toClaim(row);
-    const table = (t) => [
-        { text: t.columns.join('  |  '), bold: true, size: 9, gap: 4 },
-        ...t.rows.map((r) => ({ cols: [r.label, r.text ?? r.values.map((v) => inr(v)).join('   ')], size: 9, bold: !!r.bold })),
-    ];
-    sendPdf(res, `${KINDS[kind].file}-${c.claimNo}.pdf`, [
-        { text: `IBIMA ASSIST - ${KINDS[kind].title}`, size: 14, bold: true, align: 'center' },
-        { text: `${c.claimNo} · ${c.insuredName ?? ''} · ${c.vehicleNo ?? ''}`, size: 9, align: 'center', gap: 2 },
-        { rule: true, gap: 8 },
-        { text: 'Parts assessment', bold: true, size: 11 },
-        ...s.parts.map((p) => ({ cols: [`${p.srNo}. ${p.part} (${p.material}, ${p.action}, ${p.allowed}, dep ${p.depreciationPct}%${p.imt23 ? ', IMT 23' : ''}) price ${inr(p.partPrice)} net ${inr(p.netAmount)} GST ${inr(p.gstAmount)} labour ${inr(p.removeRefit + p.repairLabour + p.paintLabour)}`, `Rs. ${inr(p.totalAllowed)}`], size: 9 })),
-        { cols: ['Total Parts Allowed Amount', `Rs. ${inr(s.totals.totalAllowed)}`], size: 9, bold: true },
-        { text: s.tables.parts.title, bold: true, size: 11, gap: 8 }, ...table(s.tables.parts),
-        { text: s.tables.labour.title, bold: true, size: 11, gap: 8 }, ...table(s.tables.labour),
-        { text: '3. Remarks', bold: true, size: 11, gap: 8 }, { text: s.remarks || '--', size: 9 },
-        { text: s.tables.final.title, bold: true, size: 11, gap: 8 }, ...table(s.tables.final),
-        { text: `Status: ${s.status}${s.submittedAt ? ` (${fmtDateTime(s.submittedAt)} by ${s.submittedBy})` : ''}`, size: 9, gap: 10 },
-    ]);
+/** The Assessment Sheet (Preliminary Survey Report format) of the Handler ILA / FLA. */
+async function liabilityPdf(res, row, kind, user) {
+    const liability = liabilityState(row, kind);
+    const claim = toClaim(row);
+    const a = activeAssignment(row.id, 'final') ?? activeAssignment(row.id, 'spot');
+    const surveyor = {
+        name: a?.surveyorName ?? row.handler_name ?? user?.name ?? null,
+        address: a?.address ?? a?.surveyorAddress ?? null,
+        license: a?.license ?? a?.licenseNo ?? null,
+        contact: a?.mobile ?? a?.phone ?? a?.surveyorMobile ?? null,
+        assignedAt: a?.assignedAt ?? null,
+    };
+    const buf = await buildAssessmentSheet({
+        title: `${KINDS[kind].title}${liability.status === 'Submitted' ? '' : ' (DRAFT)'}`,
+        claim,
+        intimation: claim.intimation,
+        details: getDoc(row.id, 'details')?.values ?? {},
+        surveyor,
+        liability,
+        generatedBy: user?.name ?? null,
+    });
+    const file = `AssessmentSheet-${KINDS[kind].file}-${claim.claimNo}.pdf`.replace(/[^A-Za-z0-9._-]/g, '_');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${file}"`);
+    res.setHeader('Content-Length', buf.length);
+    res.end(buf);
 }
 
 /** POST /api/v1/claims/:id/(liability|fla)/report -- "Generate Report": the PDF. */
-router.post(`${KIND_PATH}/report`, canKind(), (req, res) => {
+router.post(`${KIND_PATH}/report`, canKind(), asyncHandler(async (req, res) => {
     const { kind } = req.params;
     const row = openClaim(req);
     const doc = liabilityDoc(row.id, kind);
@@ -202,8 +209,8 @@ router.post(`${KIND_PATH}/report`, canKind(), (req, res) => {
     const { seeded: _s, seededFrom: _f, updatedAt: _u, updatedBy: _b, ...rest } = doc;
     putDoc(row.id, kind, { ...rest, reportGeneratedAt: nowIso() }, actorOf(req));
     audit(row.id, `${KINDS[kind].label} report generated`, null, actorOf(req));
-    liabilityPdf(res, findClaimRow(row.id), kind);
-});
+    await liabilityPdf(res, findClaimRow(row.id), kind, req.user);
+}));
 
 /**
  * POST /api/v1/claims/:id/(liability|fla)/submit -- "Submit Report". The net

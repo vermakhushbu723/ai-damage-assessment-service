@@ -15,6 +15,9 @@ import { adminClaim } from '../services/adminClient.js';
 import { syncClaim, flush } from '../services/sync.js';
 import { dispatch } from '../services/notifier.js';
 import { randomToken } from '../utils/ids.js';
+import { readFile } from '../services/fileStore.js';
+import { textOf, fieldsFromText, OCR_DOC_ORDER } from '../services/ocr.js';
+import { DOC_TYPES } from '../constants.js';
 
 const router = Router();
 router.use(authenticate);
@@ -395,9 +398,18 @@ function cleanLinkSettings(input) {
     return out;
 }
 
-/** Gives the link its token (once per claim) and public survey URL. */
-function withSurveyUrl(link) {
-    link.token = link.token ?? randomToken(18);
+/** URL-safe piece of a claim number (letters, digits, '-'). */
+const slug = (v) => String(v ?? '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30);
+
+/**
+ * Gives the link its token and public survey URL. The token is unique and carries the
+ * insurer's claim number and the IBima Assist ID: <INSURER-CLAIM-NO>-<ASSIST-ID>-<random>.
+ * A link not sent yet is re-made when the insurer claim number changed.
+ */
+function withSurveyUrl(link, row) {
+    const i = parseJson(row?.intimation, {});
+    const prefix = [slug(i.insurerClaimNumber) || 'NA', slug(row?.id)].filter(Boolean).join('-');
+    if (!link.token || (!link.sentAt && row && !link.token.startsWith(`${prefix}-`))) link.token = `${prefix}-${randomToken(9)}`;
     link.url = settings.publicUrl
         ? `${settings.publicUrl}/api/v1/s/${encodeURIComponent(link.token)}`
         : `${settings.surveyLinkBase}?token=${encodeURIComponent(link.token)}`;
@@ -410,7 +422,7 @@ function withSurveyUrl(link) {
  */
 router.post('/claims/:id/survey-link/generate', can(MODULES.intimation, 'edit'), (req, res) => {
     const row = loadClaim(req);
-    const link = withSurveyUrl({ ...parseJson(row.link, {}), ...cleanLinkSettings(req.body ?? {}) });
+    const link = withSurveyUrl({ ...parseJson(row.link, {}), ...cleanLinkSettings(req.body ?? {}) }, row);
     setClaimFields(row.id, { link: JSON.stringify(link) });
     res.json({ link, claim: toClaim(findClaimRow(row.id)) });
 });
@@ -431,7 +443,7 @@ router.post('/claims/:id/survey-link', can(MODULES.intimation, 'edit'), asyncHan
     if (via.some((c) => c !== 'Email') && !mobile) throw badRequest('Enter a valid 10-digit recipient mobile number.');
     if (via.includes('Email') && !isEmail(link.email)) throw badRequest('Enter a valid recipient email.');
 
-    withSurveyUrl(link);
+    withSurveyUrl(link, row);
     const recipientLabel = link.recipients.includes('Both') ? 'Insured & Workshop' : link.recipients.join(' & ');
     const actor = actorOf(req);
     const i = parseJson(row.intimation, {});
@@ -593,6 +605,54 @@ router.put('/claims/:id/details', can(MODULES.details, 'edit'), (req, res) => {
     if (req.body?.complete) syncClaim(row.id).catch(() => {});
     res.json({ values: saved.values, savedAt: saved.updatedAt, savedBy: saved.updatedBy, claim: toClaim(findClaimRow(row.id)) });
 });
+
+/** OCR text of a document, kept by file hash (the same file is read once). */
+const ocrCache = new Map();
+async function documentText(claimId, d) {
+    if (ocrCache.has(d.sha256)) return ocrCache.get(d.sha256);
+    const text = await textOf(readFile(claimId, d.stored_name), d.mime);
+    if (ocrCache.size > 300) ocrCache.delete(ocrCache.keys().next().value);
+    ocrCache.set(d.sha256, text);
+    return text;
+}
+
+/**
+ * POST /api/v1/claims/:id/details/ocr -- "Auto-fill (OCR)": reads the uploaded
+ * RC / policy / claim form / DL / FIR / permit / fitness and returns the values
+ * found for the Claim Details fields (nothing is saved; the page fills its
+ * empty fields and the user saves).
+ */
+router.post('/claims/:id/details/ocr', can(MODULES.details, 'edit'), asyncHandler(async (req, res) => {
+    const row = loadClaim(req);
+    if (row.status === 'Draft') throw badRequest('Submit the intimation first.');
+    if (completedStages(row.id)['claim-details']) throw conflict('Claim Details is completed; it can only be viewed now.');
+    const docs = db.prepare("SELECT * FROM documents WHERE claim_id = ? AND replaced_at IS NULL AND (mime = 'application/pdf' OR mime LIKE 'image/%') ORDER BY uploaded_at DESC").all(row.id)
+        .filter((d) => OCR_DOC_ORDER.includes(d.doc_type))
+        .sort((a, b) => OCR_DOC_ORDER.indexOf(a.doc_type) - OCR_DOC_ORDER.indexOf(b.doc_type))
+        .slice(0, 12);
+    const values = {};
+    const sources = {};
+    const scanned = [];
+    for (const d of docs) {
+        let text = '';
+        try {
+            text = await documentText(row.id, d);
+        } catch (err) {
+            console.warn('[ocr] could not read', d.id, err?.message ?? err);
+        }
+        const found = fieldsFromText(d.doc_type, text);
+        let used = 0;
+        for (const [k, v] of Object.entries(found)) {
+            if (values[k] !== undefined) continue;
+            values[k] = v;
+            sources[k] = DOC_TYPES[d.doc_type] ?? d.doc_type;
+            used++;
+        }
+        scanned.push({ id: d.id, type: d.doc_type, label: DOC_TYPES[d.doc_type] ?? d.doc_type, name: d.file_name, characters: text.length, fields: used });
+    }
+    if (Object.keys(values).length) audit(row.id, 'Claim details read by OCR', `${Object.keys(values).length} fields from ${scanned.filter((s) => s.fields).map((s) => s.label).join(', ')}`, actorOf(req));
+    res.json({ values, sources, scanned });
+}));
 
 /** Claim Information first fill: everything the portal already knows about the claim. */
 function infoFromClaim(row) {
