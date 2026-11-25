@@ -408,8 +408,14 @@ const slug = (v) => String(v ?? '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, 
  */
 function withSurveyUrl(link, row) {
     const i = parseJson(row?.intimation, {});
-    const prefix = [slug(i.insurerClaimNumber) || 'NA', slug(row?.id)].filter(Boolean).join('-');
-    if (!link.token || (!link.sentAt && row && !link.token.startsWith(`${prefix}-`))) link.token = `${prefix}-${randomToken(9)}`;
+    // Unique link token: <insurer claim no (else Claim No)>-<Assist ID>-<random>.
+    const prefix = [slug(i.insurerClaimNumber) || slug(row?.claim_no) || 'NA', slug(row?.id)].filter(Boolean).join('-');
+    if (row && link.token && !link.token.startsWith(`${prefix}-`)) {
+        // An older link (other format / claim number changed): keep it working, issue the new one.
+        link.oldTokens = [...new Set([link.token, ...(link.oldTokens ?? [])])].slice(0, 10);
+        link.token = null;
+    }
+    if (!link.token) link.token = `${prefix}-${randomToken(9)}`;
     link.url = settings.publicUrl
         ? `${settings.publicUrl}/api/v1/s/${encodeURIComponent(link.token)}`
         : `${settings.surveyLinkBase}?token=${encodeURIComponent(link.token)}`;

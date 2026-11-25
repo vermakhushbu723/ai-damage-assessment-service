@@ -22,7 +22,7 @@ const MAX_VIDEO_MB = 100;
 function claimForToken(token) {
     const t = String(token ?? '');
     if (!/^[A-Za-z0-9_-]{10,60}$/.test(t)) throw notFound('Survey link');
-    const row = db.prepare("SELECT * FROM claims WHERE json_extract(link, '$.token') = ?").get(t);
+    const row = db.prepare("SELECT * FROM claims WHERE json_extract(link, '$.token') = ? OR EXISTS (SELECT 1 FROM json_each(claims.link, '$.oldTokens') WHERE value = ?)").get(t, t);
     if (!row) throw notFound('Survey link');
     return row;
 }

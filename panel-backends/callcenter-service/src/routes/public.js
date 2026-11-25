@@ -14,7 +14,7 @@ router.get('/s/:token', (req, res) => {
     const token = String(req.params.token ?? '');
     const target = `${settings.surveyLinkBase}?token=${encodeURIComponent(token)}`;
     if (!/^[A-Za-z0-9_-]{10,60}$/.test(token)) return res.redirect(302, target);
-    const row = db.prepare("SELECT id, link FROM claims WHERE json_extract(link, '$.token') = ?").get(token);
+    const row = db.prepare("SELECT id, link FROM claims WHERE json_extract(link, '$.token') = ? OR EXISTS (SELECT 1 FROM json_each(claims.link, '$.oldTokens') WHERE value = ?)").get(token, token);
     if (row) {
         const link = parseJson(row.link, {});
         const first = !link.accessedAt;

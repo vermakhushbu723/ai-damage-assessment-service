@@ -44,7 +44,7 @@ export const settings = {
     fileLinkTtlSeconds: Number(process.env.FILE_LINK_TTL_SECONDS || 3600),
 
     // Survey link sent from the Intimation screen (?token= is appended).
-    surveyLinkBase: process.env.SURVEY_LINK_BASE || 'https://survey.ibimaassist.online/s',
+    surveyLinkBase: process.env.SURVEY_LINK_BASE || 'https://ibimaassist.online/claim-weblink/claim-start',
     // Public address of this portal. When set, survey links go through
     // PUBLIC_URL/api/v1/s/<token> so the dashboard can count opened links.
     publicUrl: (process.env.PUBLIC_URL || '').replace(/\/$/, ''),

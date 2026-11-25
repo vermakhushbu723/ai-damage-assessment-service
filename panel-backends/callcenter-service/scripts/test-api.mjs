@@ -242,7 +242,7 @@ try {
     // survey link (before submit is fine)
     r = await AG2.post(`/claims/${claimId}/survey-link/generate`, {});
     check('Generate Link -> preview url, nothing sent', r.status === 200 && r.data.link.url.includes(r.data.link.token) && !r.data.link.sentAt, r.data);
-    check('survey link carries the insurer claim number and the IBima Assist ID (unique)', r.data.link.token.startsWith(`NA-${claimId}-`) && r.data.link.token.length > claimId.length + 6, r.data.link.token);
+    check('survey link carries the claim number (no insurer claim no yet: Claim No) and the IBima Assist ID (unique)', /^CLM-\d{6}-\d{4}-/.test(r.data.link.token) && r.data.link.token.includes(`-${claimId}-`) && r.data.link.token.length > claimId.length + 6, r.data.link.token);
     const previewToken = r.data.link.token;
     r = await AG2.post(`/claims/${claimId}/survey-link`, { recipients: ['Insured'], sendVia: [], mobile: '9876543210' });
     check('survey link needs a channel', r.status === 400);
@@ -621,6 +621,15 @@ try {
         r = await S.get(`/survey/${t}`);
         check('survey page shows the intimation details', r.status === 200 && r.data.claimNo === draft.claimNo && r.data.assistClaimId === claimId
             && r.data.vehicle.registrationNumber === 'DL 01 AB 1234' && r.data.insured.name && r.data.insurer.name, r.data);
+        {
+            // insurer claim no changes -> a new unique link with it; the old link keeps working
+            await AG2.patch(`/claims/${claimId}`, { intimation: { ...intimation(), insurerClaimNumber: 'INS/2026/77' } });
+            const g = await AG2.post(`/claims/${claimId}/survey-link/generate`, {});
+            check('new link carries the insurer claim no + Assist ID', g.status === 200 && g.data.link.token.startsWith(`INS-2026-77-${claimId}-`), g.data.link?.token);
+            check('the earlier link still opens the claim', (await S.get(`/survey/${t}`)).data?.claimNo === draft.claimNo && (await S.get(`/survey/${encodeURIComponent(g.data.link.token)}`)).data?.claimNo === draft.claimNo);
+            const g2 = await AG2.post(`/claims/${claimId}/survey-link/generate`, {});
+            check('link stays the same on the next Generate Link', g2.data.link.token === g.data.link.token);
+        }
         const pre = await fetch(`${CC}/survey/${t}/files/vehicle-photos`, { method: 'OPTIONS', headers: { Origin: 'https://ibimaassist.online', 'Access-Control-Request-Method': 'PUT', 'Access-Control-Request-Headers': 'content-type,x-file-name' } });
         check('survey API allows the web-app origin (CORS preflight)', pre.status === 204 && pre.headers.get('access-control-allow-origin') === 'https://ibimaassist.online');
         check('survey submit needs uploads first', (await S.post(`/survey/${t}/submit`, {})).status === 400);
