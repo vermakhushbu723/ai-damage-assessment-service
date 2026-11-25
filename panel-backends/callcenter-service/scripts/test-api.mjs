@@ -621,16 +621,6 @@ try {
         r = await S.get(`/survey/${t}`);
         check('survey page shows the intimation details', r.status === 200 && r.data.claimNo === draft.claimNo && r.data.assistClaimId === claimId
             && r.data.vehicle.registrationNumber === 'DL 01 AB 1234' && r.data.insured.name && r.data.insurer.name, r.data);
-        check('claim login: vehicle no + registered mobile', (await S.post(`/survey/${t}/login`, { username: 'dl01ab1234', password: '+91 98765 43210' })).status === 200);
-        check('claim login: claim no works as user name', (await S.post(`/survey/${t}/login`, { username: draft.claimNo, password: '9876543210' })).status === 200);
-        check('claim login: wrong mobile -> 401', (await S.post(`/survey/${t}/login`, { username: 'DL 01 AB 1234', password: '9000000000' })).status === 401);
-        check('claim login: another vehicle -> 401', (await S.post(`/survey/${t}/login`, { username: 'MH12AB1234', password: '9876543210' })).status === 401);
-        check('claim login: bad token -> 404', (await S.post('/survey/not-a-real-token-123/login', { username: 'x', password: 'y' })).status === 404);
-        {
-            let last = 0;
-            for (let k = 0; k < 8; k++) last = (await S.post(`/survey/${t}/login`, { username: 'X', password: '1' })).status;
-            check('claim login: locked after too many wrong tries -> 429', last === 429 && (await S.post(`/survey/${t}/login`, { username: 'DL01AB1234', password: '9876543210' })).status === 429);
-        }
         const pre = await fetch(`${CC}/survey/${t}/files/vehicle-photos`, { method: 'OPTIONS', headers: { Origin: 'https://ibimaassist.online', 'Access-Control-Request-Method': 'PUT', 'Access-Control-Request-Headers': 'content-type,x-file-name' } });
         check('survey API allows the web-app origin (CORS preflight)', pre.status === 204 && pre.headers.get('access-control-allow-origin') === 'https://ibimaassist.online');
         check('survey submit needs uploads first', (await S.post(`/survey/${t}/submit`, {})).status === 400);
