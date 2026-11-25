@@ -78,6 +78,39 @@ router.get('/survey/:token', (req, res) => {
     });
 });
 
+// ---- Claim login on the survey link ----
+// The link opens the claim's login page. The customer signs in with
+//   User Name = Vehicle No (or Claim No / Assist Claim ID / Insurer Claim No)
+//   Password  = the mobile number registered at intimation.
+const alnum = (v) => String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const mobile10 = (v) => String(v ?? '').replace(/\D/g, '').slice(-10);
+const loginFails = new Map(); // token -> { n, until }
+const MAX_FAILS = 8;
+const LOCK_MS = 15 * 60 * 1000;
+
+/** POST /api/v1/survey/:token/login { username, password } */
+router.post('/survey/:token/login', (req, res) => {
+    const row = claimForToken(req.params.token);
+    const key = row.id;
+    const f = loginFails.get(key);
+    if (f && f.n >= MAX_FAILS && f.until > Date.now()) {
+        return res.status(429).json({ detail: 'Too many wrong attempts. Please try again after 15 minutes.' });
+    }
+    const i = parseJson(row.intimation, {});
+    const user = alnum(req.body?.username);
+    const pass = mobile10(req.body?.password);
+    const names = [i.registrationNumber, row.vehicle_no, row.claim_no, row.id, i.insurerClaimNumber].map(alnum).filter(Boolean);
+    const mobiles = [i.insuredContact, row.mobile, i.callerContact].map(mobile10).filter((m) => m.length === 10);
+    if (!user || pass.length !== 10 || !names.includes(user) || !mobiles.includes(pass)) {
+        const n = (f && f.until > Date.now() ? f.n : 0) + 1;
+        loginFails.set(key, { n, until: Date.now() + LOCK_MS });
+        return res.status(401).json({ detail: 'Wrong Vehicle No / Claim No or mobile number.' });
+    }
+    loginFails.delete(key);
+    audit(row.id, 'Customer signed in on the survey link', null, CUSTOMER);
+    res.json({ ok: true, claimNo: row.claim_no, assistClaimId: row.id });
+});
+
 /**
  * PUT /api/v1/survey/:token/files/:type -- raw file body (Content-Type = its
  * type, X-File-Name = its name). Lands in the claim's Documents DMS.
