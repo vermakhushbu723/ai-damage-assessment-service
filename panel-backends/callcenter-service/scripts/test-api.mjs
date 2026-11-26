@@ -642,13 +642,20 @@ try {
         await S.upload(`/survey/${t}/files/dl`, PNG2, 'image/png', 'survey-dl-back.png'); // re-take replaces the back only
         check('walk-around video upload', (await S.upload(`/survey/${t}/files/survey-video`, Buffer.from('webm-bytes'), 'video/webm', 'walk-around.webm')).status === 201);
         check('video only as survey-video', (await S.upload(`/survey/${t}/files/vehicle-photos`, Buffer.from('v'), 'video/webm', 'v.webm')).status === 400);
-        r = await S.post(`/survey/${t}/submit`, { owner: { ownerName: 'Amit Verma', odometer: '12000' }, recommendation: 'approved' });
+        r = await S.post(`/survey/${t}/submit`, { owner: { ownerName: 'Amit Verma', odometer: '12000', registrationNumber: 'DL 01 AB 1234' }, declarations: { customer: true, inspector: true }, recommendation: 'approved' });
         check('survey submitted', r.status === 200 && r.data.fileCount === 4, r.data);
         check('second submit -> 409', (await S.post(`/survey/${t}/submit`, {})).status === 409);
         check('no uploads after submit', (await S.upload(`/survey/${t}/files/vehicle-photos`, PNG, 'image/png', 'late.png')).status === 409);
         r = await AG2.get(`/claims/${claimId}/documents`);
         const fromSurvey = (r.data?.files ?? []).filter((f) => f.uploadedBy === 'Customer (Survey Link)');
-        check('survey files are in the Documents DMS (DL front + back kept, re-take replaced)', fromSurvey.length === 4 && fromSurvey.filter((f) => f.type === 'dl').length === 2 && fromSurvey.some((f) => f.name === 'walk-around.webm' && f.typeLabel === 'Walk Around Video'), fromSurvey);
+        const sv = r.data?.survey;
+        check('DMS shows the customer survey details', !!sv?.submittedAt && sv.owner.some((x) => x.label === 'Owner Name' && x.value === 'Amit Verma') && sv.owner.some((x) => x.label === 'Odometer Reading')
+            && sv.declarations?.customer === true && sv.recommendation === 'approved' && sv.accessCount >= 0, sv);
+        const rep = fromSurvey.find((f) => f.type === 'surveyor-report');
+        check('Survey Details PDF is in the DMS', !!rep && rep.name === `Survey-Details-${draft.claimNo}.pdf` && sv.reportDocId === rep.id, fromSurvey.map((f) => f.name));
+        const repf = rep ? await fetch(`${CC}${rep.url}`) : null;
+        check('Survey Details PDF opens', repf?.status === 200 && (await repf.arrayBuffer()).byteLength > 500);
+        check('survey files are in the Documents DMS (DL front + back kept, re-take replaced)', fromSurvey.filter((f) => f.type !== 'surveyor-report').length === 4 && fromSurvey.filter((f) => f.type === 'dl').length === 2 && fromSurvey.some((f) => f.name === 'walk-around.webm' && f.typeLabel === 'Walk Around Video'), fromSurvey);
         const vid = fromSurvey.find((f) => f.type === 'survey-video');
         const vf = vid ? await fetch(`${CC}${vid.url}`) : null;
         check('walk-around video opens from the DMS', vf?.status === 200 && vf.headers.get('content-type') === 'video/webm');

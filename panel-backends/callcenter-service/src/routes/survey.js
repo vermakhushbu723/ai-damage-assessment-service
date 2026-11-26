@@ -7,6 +7,7 @@ import { setClaimFields, audit, addEvent } from '../models/claimModel.js';
 import { insertCommunication } from '../models/communicationModel.js';
 import { storeDocument, uploadName } from './documents.js';
 import { fmtDate, fmtDateTime } from '../utils/format.js';
+import { buildPdf } from '../utils/pdf.js';
 
 // The customer's survey web link (ibimaassist.online/claim-weblink/...).
 // No sign-in: the link token is the key. The page reads the intimation
@@ -104,6 +105,36 @@ router.put(
 
 const text = (v, max = 200) => (v == null ? null : String(v).trim().slice(0, max) || null);
 
+/** Labels of the survey form fields (owner & vehicle details page of the web link). */
+export const SURVEY_LABELS = {
+    ownerName: 'Owner Name', mobile: 'Mobile Number', email: 'Email ID', odometer: 'Odometer Reading',
+    registrationNumber: 'Registration Number', state: 'State', registrationDate: 'Registration Date', product: 'Product',
+    make: 'Make', model: 'Model', variant: 'Variant', manufacturingYear: 'Manufacturing Year',
+};
+export const surveyLabel = (k) => SURVEY_LABELS[k] ?? String(k).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (x) => x.toUpperCase());
+const RECOMMENDATION = { pending: 'Pending', approved: 'Approved', rejected: 'Rejected' };
+
+/** "Survey Details" PDF saved in the claim's DMS when the customer submits. */
+function surveyPdf(row, survey) {
+    const pairs = (o) => Object.entries(o ?? {}).filter(([, v]) => v).map(([k, v]) => ({ cols: [surveyLabel(k), String(v)], size: 10 }));
+    return buildPdf([
+        { text: 'IBIMA ASSIST - CUSTOMER SURVEY DETAILS', size: 14, bold: true, align: 'center' },
+        { text: `${row.claim_no} · Assist ID ${row.id}`, size: 9, align: 'center', gap: 2 },
+        { rule: true, gap: 8 },
+        { cols: ['Submitted On', fmtDateTime(survey.submittedAt)], size: 10 },
+        { cols: ['Submitted Through', 'Survey link (customer)'], size: 10 },
+        { cols: ['Files Uploaded', String(survey.fileCount)], size: 10 },
+        { text: 'Owner & Vehicle Details', bold: true, size: 11, gap: 10 },
+        ...(pairs(survey.owner).length ? pairs(survey.owner) : [{ text: 'Not filled', size: 10 }]),
+        ...(pairs(survey.inspection).length ? [{ text: 'Inspection Details', bold: true, size: 11, gap: 10 }, ...pairs(survey.inspection)] : []),
+        { text: 'Declarations', bold: true, size: 11, gap: 10 },
+        { cols: ['Customer Declaration', survey.declarations?.customer ? 'Accepted' : 'Not accepted'], size: 10 },
+        { cols: ['Inspector Declaration', survey.declarations?.inspector ? 'Accepted' : 'Not accepted'], size: 10 },
+        { cols: ['Survey Recommendation', RECOMMENDATION[survey.recommendation] ?? survey.recommendation ?? '-'], size: 10 },
+        { text: 'Photos, the walk-around video, documents and both signatures are in the Documents DMS of this claim.', size: 9, gap: 12 },
+    ]);
+}
+
 /**
  * POST /api/v1/survey/:token/submit { owner, inspection, recommendation }
  * Closes the link: the call center sees "Survey Submitted" in Communication
@@ -119,7 +150,11 @@ router.post('/survey/:token/submit', (req, res) => {
     if (!fileCount) throw badRequest('Upload the vehicle photos before submitting the survey.');
     const at = nowIso();
     const link = parseJson(row.link, {});
-    link.survey = { submittedAt: at, owner, inspection, recommendation: text(body.recommendation, 40), fileCount };
+    const declarations = { customer: body.declarations?.customer === true, inspector: body.declarations?.inspector === true };
+    link.survey = { submittedAt: at, owner, inspection, declarations, recommendation: text(body.recommendation, 40), fileCount };
+    // The details the customer filled, as a PDF in the DMS (also in the ZIP / PDF downloads).
+    const report = storeDocument(row.id, 'surveyor-report', { buf: surveyPdf(row, link.survey), mime: 'application/pdf', name: `Survey-Details-${row.claim_no}.pdf` }, CUSTOMER, { sameNameOnly: true });
+    link.survey.reportDocId = report.id;
     transaction(() => {
         setClaimFields(row.id, { link: JSON.stringify(link) });
         insertCommunication(row.id, {

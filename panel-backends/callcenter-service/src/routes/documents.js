@@ -1,5 +1,5 @@
 import express, { Router } from 'express';
-import { db, nowIso, transaction } from '../db/database.js';
+import { db, nowIso, parseJson, transaction } from '../db/database.js';
 import { settings } from '../config.js';
 import { badRequest, notFound, HttpError } from '../utils/http.js';
 import { authenticate, can, actorOf } from '../middleware/authenticate.js';
@@ -8,6 +8,7 @@ import { audit } from '../models/claimModel.js';
 import { saveFile, readFile, signedFileUrl, verifyFileSignature } from '../services/fileStore.js';
 import { nextSequentialId, sha256 } from '../utils/ids.js';
 import { loadClaim } from './claims.js';
+import { surveyLabel } from './survey.js';
 import { buildZip } from '../utils/zip.js';
 import { pdfImage, sendPdf } from '../utils/pdf.js';
 import { fmtDateTime } from '../utils/format.js';
@@ -111,8 +112,30 @@ const VIEW = [MODULES.dms, MODULES.details, MODULES.aiIla, MODULES.intimation];
 /** GET /api/v1/claims/:id/documents -- document types with status + current files. */
 router.get('/claims/:id/documents', can(VIEW), (req, res) => {
     const row = loadClaim(req);
-    res.json(documentsState(row.id));
+    res.json({ ...documentsState(row.id), survey: surveyOf(row) });
 });
+
+/** The customer's survey link: sent / opened / submitted and what the customer filled. */
+function surveyOf(row) {
+    const link = parseJson(row.link, {});
+    if (!link.token && !link.survey) return null;
+    const s = link.survey ?? null;
+    const labelled = (o) => Object.entries(o ?? {}).filter(([, v]) => v).map(([key, value]) => ({ key, label: surveyLabel(key), value }));
+    return {
+        sentAt: link.sentAt ?? null,
+        sentTo: link.mobile ?? link.email ?? null,
+        accessedAt: link.accessedAt ?? null,
+        lastAccessedAt: link.lastAccessedAt ?? null,
+        accessCount: link.accessCount ?? 0,
+        submittedAt: s?.submittedAt ?? null,
+        fileCount: s?.fileCount ?? db.prepare("SELECT COUNT(*) AS n FROM documents WHERE claim_id = ? AND uploaded_by = 'survey-link' AND replaced_at IS NULL").get(row.id).n,
+        owner: labelled(s?.owner),
+        inspection: labelled(s?.inspection),
+        declarations: s?.declarations ?? null,
+        recommendation: s?.recommendation ?? null,
+        reportDocId: s?.reportDocId ?? null,
+    };
+}
 
 /**
  * PUT /api/v1/claims/:id/documents/:type -- raw file body; Content-Type = the
