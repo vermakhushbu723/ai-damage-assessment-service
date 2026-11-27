@@ -9,6 +9,7 @@ import { saveFile, readFile, signedFileUrl, verifyFileSignature } from '../servi
 import { nextSequentialId, sha256 } from '../utils/ids.js';
 import { loadClaim } from './claims.js';
 import { surveyLabel } from './survey.js';
+import { runSurveyAi } from '../services/surveyAi.js';
 import { buildZip } from '../utils/zip.js';
 import { pdfImage, sendPdf } from '../utils/pdf.js';
 import { fmtDateTime } from '../utils/format.js';
@@ -19,7 +20,7 @@ import { syncClaim } from '../services/sync.js';
 // one is marked replaced. Photos / other documents keep every file.
 
 /** Types where every upload adds a file instead of replacing the last one. */
-const MULTI = ['vehicle-photos', 'other', 'kyc', 'aadhar', 'surveyor-report', 'survey-video'];
+const MULTI = ['vehicle-photos', 'other', 'kyc', 'aadhar', 'surveyor-report', 'survey-video', 'ai-damage'];
 
 export const toDocument = (d) => ({
     id: d.id,
@@ -134,8 +135,18 @@ function surveyOf(row) {
         declarations: s?.declarations ?? null,
         recommendation: s?.recommendation ?? null,
         reportDocId: s?.reportDocId ?? null,
+        // Gemini damage highlighting of the customer's photos
+        ai: s?.ai ?? null,
     };
 }
+
+/** POST /api/v1/claims/:id/survey/ai -- run the Gemini damage highlighting (again) on the customer's photos. */
+router.post('/claims/:id/survey/ai', can(MODULES.dms, 'edit'), (req, res) => {
+    const row = loadClaim(req);
+    if (!parseJson(row.link, {}).survey?.submittedAt) throw badRequest('The customer has not submitted the survey yet.');
+    runSurveyAi(row.id).catch((err) => console.error('[survey-ai]', err));
+    res.status(202).json({ ok: true, survey: surveyOf(db.prepare('SELECT * FROM claims WHERE id = ?').get(row.id)) });
+});
 
 /**
  * PUT /api/v1/claims/:id/documents/:type -- raw file body; Content-Type = the

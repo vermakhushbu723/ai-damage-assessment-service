@@ -56,6 +56,12 @@ export const settings = {
     // AI ILA backend (ai-training-backend/server, /api/v1/detect + /assess + /corrections). Empty = AI not connected.
     aiServiceUrl: (process.env.AI_SERVICE_URL || '').replace(/\/$/, ''),
 
+    // Gemini (Google AI Studio) damage highlighting of the survey-link photos.
+    // Empty key = photos go to the DMS without AI highlights.
+    geminiApiKey: process.env.GEMINI_API_KEY || '',
+    geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+    geminiApiUrl: (process.env.GEMINI_API_URL || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, ''),
+
     // Claim TAT shown in the claim header (SLA Risk after this many hours open).
     slaHours: Number(process.env.SLA_HOURS || 48),
     // Approver dashboard: "SLA Risk" = open claims with at most this many hours left; "High Value" = amount at or above this.

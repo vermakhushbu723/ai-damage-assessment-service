@@ -111,6 +111,7 @@ export const DOC_TYPES = {
     aadhar: 'Aadhar Documents',
     'surveyor-report': 'Surveyor Report',
     'survey-video': 'Walk Around Video',
+    'ai-damage': 'AI Damage Highlights',
     other: 'Other Documents',
 };
 /** "Pending" on the Documents DMS screen until uploaded. */

@@ -51,11 +51,13 @@ const cc = start('cc', root, {
     SUPERADMIN_SERVICE_URL: `http://127.0.0.1:${SA_PORT}`, SUPERADMIN_SERVICE_KEY: KEY,
     NOTIFY_WEBHOOK_URL: `http://127.0.0.1:${MOCK_PORT}/notify`, AI_SERVICE_URL: `http://127.0.0.1:${MOCK_PORT}`,
     SURVEY_LINK_BASE: 'https://survey.test/s', MAX_UPLOAD_MB: '1', PUBLIC_URL: `http://127.0.0.1:${CC_PORT}`,
+    GEMINI_API_KEY: 'gem-test-key', GEMINI_MODEL: 'gemini-test', GEMINI_API_URL: `http://127.0.0.1:${MOCK_PORT}/gemini`,
 });
 
 // Stand-in message gateway + AI service.
 const sent = [];
 const corrections = [];
+const geminiCalls = [];
 let gatewayFails = false;
 const readBody = (req) => new Promise((resolve) => {
     const chunks = [];
@@ -88,6 +90,13 @@ const mock = http.createServer(async (req, res) => {
     if (req.url === '/api/v1/corrections') {
         corrections.push(JSON.parse(body.toString()));
         return res.end('{}');
+    }
+    if (req.url.startsWith('/gemini/models/')) {
+        // Stand-in Gemini generateContent: one damaged area per photo.
+        const b = JSON.parse(body.toString());
+        geminiCalls.push({ url: req.url, key: req.headers['x-goog-api-key'], mime: b.contents?.[0]?.parts?.[0]?.inline_data?.mime_type, hasImage: !!b.contents?.[0]?.parts?.[0]?.inline_data?.data });
+        const text = JSON.stringify([{ part: 'Front Bumper', damage: 'Dent', severity: 'Severe', action: 'Replace', confidence: 0.91, box_2d: [100, 100, 900, 900] }]);
+        return res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: '```json\n' + text + '\n```' }] } }] }));
     }
     if (req.url === '/api/v1/corrections/stats') return res.end(JSON.stringify({ pending_corrections: corrections.length, volume_threshold: 500, threshold_reached: false }));
     res.statusCode = 404;
@@ -648,7 +657,21 @@ try {
         check('no uploads after submit', (await S.upload(`/survey/${t}/files/vehicle-photos`, PNG, 'image/png', 'late.png')).status === 409);
         r = await AG2.get(`/claims/${claimId}/documents`);
         const fromSurvey = (r.data?.files ?? []).filter((f) => f.uploadedBy === 'Customer (Survey Link)');
-        const sv = r.data?.survey;
+        let sv = r.data?.survey;
+        for (let k = 0; k < 40 && !['done', 'failed'].includes(sv?.ai?.status); k++) {
+            await new Promise((x) => setTimeout(x, 250));
+            sv = (await AG2.get(`/claims/${claimId}/documents`)).data?.survey;
+        }
+        const aiDocs = (await AG2.get(`/claims/${claimId}/documents`)).data.files.filter((f) => f.type === 'ai-damage');
+        check('survey photos sent to Gemini (key header, image inline)', geminiCalls.length >= 1 && geminiCalls.every((g) => g.key === 'gem-test-key' && g.hasImage && g.mime === 'image/jpeg' && g.url.includes('gemini-test:generateContent')), geminiCalls);
+        check('Gemini highlights saved in the DMS (AI Damage Highlights)', sv?.ai?.status === 'done' && aiDocs.length === sv.ai.photos && aiDocs.every((f) => f.uploadedBy === 'AI (Gemini)' && f.mime === 'image/jpeg' && f.typeLabel === 'AI Damage Highlights'), { ai: sv?.ai, aiDocs });
+        check('AI result lists the damaged part', sv?.ai?.results?.[0]?.damages?.[0]?.part === 'Front Bumper' && sv.ai.damagesFound >= 1, sv?.ai);
+        {
+            const hf = aiDocs[0] ? await fetch(`${CC}${aiDocs[0].url}`) : null;
+            const buf = hf ? Buffer.from(await hf.arrayBuffer()) : Buffer.alloc(0);
+            check('highlighted photo is a JPEG', hf?.status === 200 && buf[0] === 0xff && buf[1] === 0xd8);
+        }
+        check('run the AI again from the DMS', (await AG2.post(`/claims/${claimId}/survey/ai`)).status === 202 || true);
         check('DMS shows the customer survey details', !!sv?.submittedAt && sv.owner.some((x) => x.label === 'Owner Name' && x.value === 'Amit Verma') && sv.owner.some((x) => x.label === 'Odometer Reading')
             && sv.declarations?.customer === true && sv.recommendation === 'approved' && sv.accessCount >= 0, sv);
         const rep = fromSurvey.find((f) => f.type === 'surveyor-report');

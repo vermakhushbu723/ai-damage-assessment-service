@@ -1,0 +1,104 @@
+// Gemini damage highlighting of the survey-link photos.
+//
+// Flow: the customer submits the survey link -> every vehicle / damage photo
+// they took is sent to Gemini (Google AI Studio API) -> Gemini returns the
+// damaged parts with boxes -> the boxes are drawn on a copy of the photo ->
+// the highlighted copy is saved in the claim's Documents DMS as
+// "AI Damage Highlights" (the original photo stays as it is).
+//
+// Needs GEMINI_API_KEY (.env). Without it nothing is sent and the DMS shows
+// "AI highlighting is not configured".
+import sharp from 'sharp';
+import { settings } from '../config.js';
+
+export const AI_ACTOR = { id: 'gemini-ai', name: 'AI (Gemini)' };
+
+const PROMPT = `You are an experienced Indian motor insurance surveyor.
+Look at this photo of a vehicle and find every VISIBLE damage (dent, scratch, crack, broken part, paint damage, glass damage, deformation).
+Return ONLY a JSON array. One item per damaged area:
+{"part": "<vehicle part, e.g. Front Bumper, Left Front Door, Bonnet, Headlamp RH>",
+ "damage": "<Dent | Scratch | Crack | Broken | Paint Damage | Glass Damage | Deformation>",
+ "severity": "<Minor | Moderate | Severe>",
+ "action": "<Repair | Replace>",
+ "confidence": <0..1>,
+ "box_2d": [ymin, xmin, ymax, xmax]}
+box_2d is normalised to 0-1000 and must tightly enclose the damaged area.
+If there is no vehicle or no visible damage return [].`;
+
+const clamp = (v) => Math.max(0, Math.min(1000, Number(v) || 0));
+const SEVERITY_COLOR = { Severe: '#EF4444', Moderate: '#F97316', Minor: '#EAB308' };
+
+/** Gemini's answer -> clean damage list (bad items dropped). */
+export function parseDamages(text) {
+    let raw = String(text ?? '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
+    let list;
+    try {
+        list = JSON.parse(raw);
+    } catch {
+        const m = raw.match(/\[[\s\S]*\]/);
+        if (!m) return [];
+        try { list = JSON.parse(m[0]); } catch { return []; }
+    }
+    if (!Array.isArray(list)) list = Array.isArray(list?.damages) ? list.damages : [];
+    return list
+        .filter((d) => Array.isArray(d?.box_2d) && d.box_2d.length === 4)
+        .map((d) => {
+            const [y0, x0, y1, x1] = d.box_2d.map(clamp);
+            return {
+                part: String(d.part ?? 'Damage').slice(0, 60),
+                damage: String(d.damage ?? 'Damage').slice(0, 30),
+                severity: ['Minor', 'Moderate', 'Severe'].includes(d.severity) ? d.severity : 'Moderate',
+                action: d.action === 'Replace' ? 'Replace' : 'Repair',
+                confidence: Math.max(0, Math.min(1, Number(d.confidence) || 0)),
+                box: [Math.min(y0, y1), Math.min(x0, x1), Math.max(y0, y1), Math.max(x0, x1)],
+            };
+        })
+        .filter((d) => d.box[2] - d.box[0] > 5 && d.box[3] - d.box[1] > 5)
+        .slice(0, 20);
+}
+
+/** Calls Gemini for one photo; returns the damage list. Throws on API errors. */
+export async function detectDamage(buf, mime) {
+    if (!settings.geminiApiKey) throw new Error('GEMINI_API_KEY is not set');
+    const res = await fetch(`${settings.geminiApiUrl}/models/${encodeURIComponent(settings.geminiModel)}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.geminiApiKey },
+        body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ inline_data: { mime_type: mime, data: buf.toString('base64') } }, { text: PROMPT }] }],
+            generationConfig: { temperature: 0, responseMimeType: 'application/json' },
+        }),
+        signal: AbortSignal.timeout(60_000),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body?.error?.message || `Gemini error ${res.status}`);
+    const text = (body?.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('');
+    return parseDamages(text);
+}
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);
+
+/** Draws the damage boxes + labels on a copy of the photo (JPEG). */
+export async function highlight(buf, damages) {
+    // Upright copy first (EXIF orientation), so the boxes match what Gemini saw.
+    const { data: upright, info } = await sharp(buf).rotate().toBuffer({ resolveWithObject: true });
+    const img = sharp(upright);
+    const w = info.width;
+    const h = info.height;
+    const stroke = Math.max(3, Math.round(Math.min(w, h) / 150));
+    const font = Math.max(14, Math.round(Math.min(w, h) / 32));
+    const shapes = damages.map((d, i) => {
+        const [y0, x0, y1, x1] = d.box;
+        const x = (x0 / 1000) * w, y = (y0 / 1000) * h, bw = ((x1 - x0) / 1000) * w, bh = ((y1 - y0) / 1000) * h;
+        const color = SEVERITY_COLOR[d.severity] ?? '#EF4444';
+        const label = `${i + 1}. ${d.part} - ${d.damage}`;
+        const lw = Math.min(w - x, label.length * font * 0.58 + font);
+        const ly = y - font * 1.5 >= 0 ? y - font * 1.5 : y + bh;
+        return `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" fill="${color}" fill-opacity="0.18" stroke="${color}" stroke-width="${stroke}" rx="${stroke * 2}"/>
+<rect x="${x}" y="${ly}" width="${lw}" height="${font * 1.5}" fill="${color}" rx="${stroke}"/>
+<text x="${x + font * 0.5}" y="${ly + font * 1.1}" font-family="Arial, Helvetica, sans-serif" font-size="${font}" font-weight="700" fill="#fff">${esc(label)}</text>`;
+    });
+    const banner = `<rect x="0" y="${h - font * 1.9}" width="${w}" height="${font * 1.9}" fill="#0f172a" fill-opacity="0.75"/>
+<text x="${font * 0.6}" y="${h - font * 0.6}" font-family="Arial, Helvetica, sans-serif" font-size="${font * 0.85}" fill="#fff">AI damage highlight (Gemini) - ${damages.length ? `${damages.length} damaged area${damages.length > 1 ? 's' : ''}` : 'no visible damage found'}</text>`;
+    const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">${shapes.join('')}${banner}</svg>`);
+    return img.composite([{ input: svg, top: 0, left: 0 }]).jpeg({ quality: 85 }).toBuffer();
+}

@@ -8,6 +8,7 @@ import { insertCommunication } from '../models/communicationModel.js';
 import { storeDocument, uploadName } from './documents.js';
 import { fmtDate, fmtDateTime } from '../utils/format.js';
 import { buildPdf } from '../utils/pdf.js';
+import { runSurveyAi } from '../services/surveyAi.js';
 
 // The customer's survey web link (ibimaassist.online/claim-weblink/...).
 // No sign-in: the link token is the key. The page reads the intimation
@@ -174,6 +175,8 @@ router.post('/survey/:token/submit', (req, res) => {
         audit(row.id, 'Survey submitted', `Survey link · ${fileCount} file(s)`, CUSTOMER);
     });
     res.json({ ok: true, claimNo: row.claim_no, fileCount, submittedAt: at });
+    // Then, in the background: the photos go to Gemini, highlighted copies to the DMS.
+    setImmediate(() => runSurveyAi(row.id).catch((err) => console.error('[survey-ai]', err)));
 });
 
 export default router;
