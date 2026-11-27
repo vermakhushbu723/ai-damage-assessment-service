@@ -21,6 +21,7 @@ Return ONLY a JSON array. One item per damaged area:
  "severity": "<Minor | Moderate | Severe>",
  "action": "<Repair | Replace>",
  "confidence": <0..1>,
+ "estimated_cost_inr": <approximate repair or replacement cost in Indian Rupees for this part on this vehicle (parts + labour + paint), a whole number>,
  "box_2d": [ymin, xmin, ymax, xmax]}
 box_2d is normalised to 0-1000 and must tightly enclose the damaged area.
 Left / Right (LH / RH) are the vehicle's own sides as seen by a driver sitting in it, not the left/right of the photo.
@@ -51,6 +52,7 @@ export function parseDamages(text) {
                 severity: ['Minor', 'Moderate', 'Severe'].includes(d.severity) ? d.severity : 'Moderate',
                 action: d.action === 'Replace' ? 'Replace' : 'Repair',
                 confidence: Math.max(0, Math.min(1, Number(d.confidence) || 0)),
+                cost: Math.max(0, Math.min(10_000_000, Math.round(Number(d.estimated_cost_inr) || 0))),
                 box: [Math.min(y0, y1), Math.min(x0, x1), Math.max(y0, y1), Math.max(x0, x1)],
             };
         })

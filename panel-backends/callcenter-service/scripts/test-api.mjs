@@ -95,7 +95,10 @@ const mock = http.createServer(async (req, res) => {
         // Stand-in Gemini generateContent: one damaged area per photo.
         const b = JSON.parse(body.toString());
         geminiCalls.push({ url: req.url, key: req.headers['x-goog-api-key'], mime: b.contents?.[0]?.parts?.[0]?.inline_data?.mime_type, hasImage: !!b.contents?.[0]?.parts?.[0]?.inline_data?.data });
-        const text = JSON.stringify([{ part: 'Front Bumper', damage: 'Dent', severity: 'Severe', action: 'Replace', confidence: 0.91, box_2d: [100, 100, 900, 900] }]);
+        const text = JSON.stringify([
+            { part: 'Front Bumper', damage: 'Crack', severity: 'Severe', action: 'Replace', confidence: 0.96, estimated_cost_inr: 48500, box_2d: [600, 100, 850, 400] },
+            { part: 'Hood', damage: 'Scratch', severity: 'Minor', action: 'Repair', confidence: 0.82, estimated_cost_inr: 6800, box_2d: [200, 200, 350, 600] },
+        ]);
         return res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: '```json\n' + text + '\n```' }] } }] }));
     }
     if (req.url === '/api/v1/corrections/stats') return res.end(JSON.stringify({ pending_corrections: corrections.length, volume_threshold: 500, threshold_reached: false }));
@@ -396,7 +399,16 @@ try {
     r = await H.get(`/claims/${claimId}/ai-ila`);
     check('AI ILA before run', r.data.ai.configured && r.data.ai.status === 'not-run' && r.data.images.length === 3 && r.data.rows.length === 0, r.data.ai);
     r = await H.post(`/claims/${claimId}/ai-ila/run`);
-    check('run AI on 3 photos -> 6 rows (detect + assess)', r.status === 200 && r.data.rows.length === 6 && r.data.ai.model === 'yolo-test-v1', r.data?.ai ?? r.data);
+    check('Run AI: DMS photos go to Gemini in the background', r.status === 202 && r.data.ai.status === 'running' && r.data.ai.engine === 'Gemini gemini-test', r.data?.ai ?? r.data);
+    for (let k = 0; k < 60 && r.data?.ai?.status === 'running'; k++) {
+        await new Promise((x) => setTimeout(x, 250));
+        r = await H.get(`/claims/${claimId}/ai-ila`);
+    }
+    check('Gemini -> AI ILA: 3 photos -> 6 rows', r.data.ai.status === 'done' && r.data.rows.length === 6 && r.data.ai.model === 'Gemini gemini-test', r.data?.ai ?? r.data);
+    {
+        const d = (await H.get(`/claims/${claimId}/documents`)).data;
+        check('Gemini highlighted copies of the 3 photos are in the DMS', d.files.filter((f) => f.type === 'ai-damage').length === 3, d.files.map((f) => f.type));
+    }
     check('rows mapped (Front Bumper, Crack, Severe, Replace, 96%)', r.data.rows[0].part === 'Front Bumper' && r.data.rows[0].damageType === 'Crack' && r.data.rows[0].severity === 'Severe' && r.data.rows[0].action === 'Replace' && r.data.rows[0].confidence === 96 && r.data.rows[0].box?.w === 30, r.data.rows[0]);
     check('insights: duplicate photo found', r.data.insights.rows.find((x) => x.key === 'duplicate').value === '1 Of 3', r.data.insights.rows);
     check('summary total = AI estimate', r.data.summary.total === 3 * (48500 + 6800) && r.data.summary.badge === 'Within Policy', r.data.summary);
@@ -426,7 +438,7 @@ try {
         const cost = Object.fromEntries((ai?.summary?.costs ?? []).map((x) => [x.key, x.value]));
         check('AI ILA initial loss card: labour and paint are amounts (no NaN)', Number.isFinite(cost.labour) && Number.isFinite(cost.paint) && cost.paint > 0, ai?.summary?.costs);
     }
-    check('Approve AI -> stage Handler ILA, corrections sent to retraining', r.status === 200 && r.data.claim.stage === 'handler-ila' && corrections.length >= 1 && r.data.review.decision === 'Approved', { stage: r.data?.claim?.stage, corrections: corrections.length });
+    check('Approve AI -> stage Handler ILA (Gemini rows: nothing sent to the YOLO retraining queue)', r.status === 200 && r.data.claim.stage === 'handler-ila' && corrections.length === 0 && r.data.review.decision === 'Approved', { stage: r.data?.claim?.stage, corrections: corrections.length });
     check('approved assessment is locked', (await H.patch(`/claims/${claimId}/ai-ila/items/${rows[0].id}`, { cost: 1 })).status === 409);
     check('Admin portal stage AI ILA -> ILA', (await A.get(`/claims/${claimNo}`)).data.stage === 'ILA');
 
@@ -665,6 +677,8 @@ try {
         const aiDocs = (await AG2.get(`/claims/${claimId}/documents`)).data.files.filter((f) => f.type === 'ai-damage');
         check('survey photos sent to Gemini (key header, image inline)', geminiCalls.length >= 1 && geminiCalls.every((g) => g.key === 'gem-test-key' && g.hasImage && g.mime === 'image/jpeg' && g.url.includes('gemini-test:generateContent')), geminiCalls);
         check('Gemini highlights saved in the DMS (AI Damage Highlights)', sv?.ai?.status === 'done' && aiDocs.length === sv.ai.photos && aiDocs.every((f) => f.uploadedBy === 'AI (Gemini)' && f.mime === 'image/jpeg' && f.typeLabel === 'AI Damage Highlights'), { ai: sv?.ai, aiDocs });
+        // (this draft is not allocated, so the handler screens are checked on the main claim above)
+        check('survey submit -> DMS -> Gemini -> AI ILA rows', sv?.ai?.ilaRows === sv.ai.photos * 2, { ilaRows: sv?.ai?.ilaRows, photos: sv?.ai?.photos });
         check('AI result lists the damaged part', sv?.ai?.results?.[0]?.damages?.[0]?.part === 'Front Bumper' && sv.ai.damagesFound >= 1, sv?.ai);
         {
             const hf = aiDocs[0] ? await fetch(`${CC}${aiDocs[0].url}`) : null;

@@ -15,6 +15,11 @@ import { nextSequentialId } from '../utils/ids.js';
 import { sendPdf } from '../utils/pdf.js';
 import { fmtDateTime, inr, csvCell } from '../utils/format.js';
 import { loadClaim } from './claims.js';
+import { geminiConfigured, isRunning, runSurveyAi } from '../services/surveyAi.js';
+import { settings } from '../config.js';
+
+/** AI available: Gemini (preferred) or the AI ILA service. */
+const aiReady = () => geminiConfigured() || aiConfigured();
 
 // AI ILA: the AI's part-by-part findings on the survey photos, reviewed and
 // corrected by the CSM. Every change to an AI row is a correction that goes
@@ -125,7 +130,7 @@ async function ilaState(row) {
     const ran = review.status === 'done';
     const steps = [
         { key: 'survey-images', step: 'STEP 1', title: 'Survey Images', detail: `${photos.length} Images - ${photoSizeMb.toFixed(1)}MB`, state: photos.length ? 'done' : 'active' },
-        { key: 'ai-detection', step: 'STEP 2', title: 'AI Detection', detail: ran ? `${items.filter((x) => x.source === 'ai').length} Damages - ${((review.processingMs ?? 0) / 1000).toFixed(1)}s` : aiConfigured() ? 'Not run yet' : 'AI not connected', state: ran ? 'done' : photos.length ? 'active' : 'pending' },
+        { key: 'ai-detection', step: 'STEP 2', title: 'AI Detection', detail: review.status === 'running' ? `Gemini ${review.progress?.done ?? 0}/${review.progress?.photos ?? photos.length}` : ran ? `${items.filter((x) => x.source === 'ai').length} Damages - ${((review.processingMs ?? 0) / 1000).toFixed(1)}s` : aiReady() ? 'Not run yet' : 'AI not connected', state: ran ? 'done' : photos.length ? 'active' : 'pending' },
         { key: 'ila-report', step: 'STEP 3', title: 'ILA Report', detail: review.reportGeneratedAt ? 'Report Generated' : items.length ? 'Draft Ready' : 'Pending', state: review.reportGeneratedAt ? 'done' : items.length ? 'active' : 'pending' },
         { key: 'csm-review', step: 'STEP 4', title: 'CSM Review', detail: `${corrections} correction${corrections === 1 ? '' : 's'}`, state: review.decision ? 'done' : items.length ? 'active' : 'pending' },
         { key: 'feedback', step: 'STEP 5', title: 'Feedback', detail: review.feedbackSent ? `${review.feedbackSent} Sent` : review.decision ? 'Nothing To Send' : 'Queued', state: review.decision ? 'done' : 'pending' },
@@ -135,8 +140,10 @@ async function ilaState(row) {
     return {
         claim,
         ai: {
-            configured: aiConfigured(),
-            status: review.status ?? 'not-run',
+            configured: aiReady(),
+            engine: geminiConfigured() ? `Gemini ${settings.geminiModel}` : aiConfigured() ? 'AI ILA service' : null,
+            status: isRunning(row.id) ? 'running' : review.status === 'running' ? 'failed' : review.status ?? 'not-run',
+            progress: review.progress ?? null,
             error: review.error ?? null,
             model: review.model ?? null,
             placeholderModel: !!review.placeholderModel,
@@ -190,7 +197,9 @@ async function ilaState(row) {
         feedback: {
             steps,
             stats: feedbackStats(),
-            pipeline: aiConfigured()
+            pipeline: geminiConfigured()
+                ? { label: 'Gemini connected', healthy: true, version: settings.geminiModel }
+                : aiConfigured()
                 ? { label: retraining ? 'Pipeline healthy' : 'AI service unreachable', healthy: !!retraining, version: review.model ?? 'model —' }
                 : { label: 'AI not connected', healthy: false, version: 'AI_SERVICE_URL not set' },
         },
@@ -206,11 +215,21 @@ router.get('/claims/:id/ai-ila', VIEW, asyncHandler(async (req, res) => res.json
 router.post('/claims/:id/ai-ila/run', EDIT, asyncHandler(async (req, res) => {
     const row = loadClaim(req);
     if (row.status === 'Draft') throw badRequest('Submit the intimation first.');
-    if (!aiConfigured()) throw badRequest('AI service is not connected. Add the damaged parts with "Add Damages".');
+    if (!aiReady()) throw badRequest('AI service is not connected. Add the damaged parts with "Add Damages".');
     const review = reviewOf(row.id);
     if (review.decision === 'Approved') throw conflict('The AI assessment is already approved.');
     const photos = db.prepare("SELECT * FROM documents WHERE claim_id = ? AND doc_type = 'vehicle-photos' AND replaced_at IS NULL ORDER BY uploaded_at").all(row.id);
     if (!photos.length) throw badRequest('Upload vehicle photos in Documents DMS first.');
+
+    // Gemini: DMS photos -> Gemini highlights (DMS) -> AI ILA rows -> assessment draft. Runs in the
+    // background (a minute or two); the screen shows the progress and reloads.
+    if (geminiConfigured()) {
+        if (isRunning(row.id)) throw conflict('Gemini is already checking the photos of this claim.');
+        runSurveyAi(row.id, { all: true }).catch((err) => console.error('[gemini-ila]', err));
+        await new Promise((r) => setImmediate(r));
+        audit(row.id, 'AI assessment started', `Gemini on ${photos.length} photo(s)`, actorOf(req));
+        return res.status(202).json(await ilaState(findClaimRow(row.id)));
+    }
 
     const i = parseJson(row.intimation, {});
     const details = getDoc(row.id, 'details')?.values ?? {};
