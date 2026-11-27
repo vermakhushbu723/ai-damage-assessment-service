@@ -59,7 +59,7 @@ export const settings = {
     // Gemini (Google AI Studio) damage highlighting of the survey-link photos.
     // Empty key = photos go to the DMS without AI highlights.
     geminiApiKey: process.env.GEMINI_API_KEY || '',
-    geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+    geminiModel: process.env.GEMINI_MODEL || 'gemini-3.5-flash',
     geminiApiUrl: (process.env.GEMINI_API_URL || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, ''),
 
     // Claim TAT shown in the claim header (SLA Risk after this many hours open).

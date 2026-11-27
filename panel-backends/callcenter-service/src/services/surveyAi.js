@@ -42,7 +42,8 @@ export async function runSurveyAi(claimId) {
     const results = [];
     let failed = 0;
     try {
-        for (const d of photos) {
+        // 3 photos at a time (each Gemini call takes ~10-30 s).
+        const one = async (d) => {
             try {
                 const original = readFile(claimId, d.stored_name);
                 if (!original) throw new Error('file missing');
@@ -58,7 +59,15 @@ export async function runSurveyAi(claimId) {
                 results.push({ sourceId: d.id, sourceName: d.file_name, error: String(err?.message ?? err).slice(0, 200) });
             }
             saveAi(claimId, { done: results.length, failed, results });
-        }
+        };
+        const queue = [...photos];
+        await Promise.all(Array.from({ length: Math.min(3, queue.length) }, async () => {
+            while (queue.length) await one(queue.shift());
+        }));
+        // Same order as the photos.
+        const order = new Map(photos.map((d, i) => [d.id, i]));
+        results.sort((a, b) => order.get(a.sourceId) - order.get(b.sourceId));
+        saveAi(claimId, { results });
         const found = results.reduce((n, r) => n + (r.damages?.length ?? 0), 0);
         const status = failed === photos.length ? 'failed' : 'done';
         audit(claimId, 'AI damage highlighting', `Gemini: ${found} damaged area(s) on ${photos.length - failed} photo(s)${failed ? `, ${failed} failed` : ''}`, AI_ACTOR);

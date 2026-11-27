@@ -23,6 +23,7 @@ Return ONLY a JSON array. One item per damaged area:
  "confidence": <0..1>,
  "box_2d": [ymin, xmin, ymax, xmax]}
 box_2d is normalised to 0-1000 and must tightly enclose the damaged area.
+Left / Right (LH / RH) are the vehicle's own sides as seen by a driver sitting in it, not the left/right of the photo.
 If there is no vehicle or no visible damage return [].`;
 
 const clamp = (v) => Math.max(0, Math.min(1000, Number(v) || 0));
@@ -86,17 +87,27 @@ export async function highlight(buf, damages) {
     const h = info.height;
     const stroke = Math.max(3, Math.round(Math.min(w, h) / 150));
     const font = Math.max(14, Math.round(Math.min(w, h) / 32));
-    const shapes = damages.map((d, i) => {
+    const lh = font * 1.5;
+    const placed = []; // label rectangles already drawn (no overlaps)
+    const hits = (a) => placed.some((b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h);
+    const boxes = [];
+    const labels = [];
+    damages.forEach((d, i) => {
         const [y0, x0, y1, x1] = d.box;
         const x = (x0 / 1000) * w, y = (y0 / 1000) * h, bw = ((x1 - x0) / 1000) * w, bh = ((y1 - y0) / 1000) * h;
         const color = SEVERITY_COLOR[d.severity] ?? '#EF4444';
         const label = `${i + 1}. ${d.part} - ${d.damage}`;
-        const lw = Math.min(w - x, label.length * font * 0.58 + font);
-        const ly = y - font * 1.5 >= 0 ? y - font * 1.5 : y + bh;
-        return `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" fill="${color}" fill-opacity="0.18" stroke="${color}" stroke-width="${stroke}" rx="${stroke * 2}"/>
-<rect x="${x}" y="${ly}" width="${lw}" height="${font * 1.5}" fill="${color}" rx="${stroke}"/>
-<text x="${x + font * 0.5}" y="${ly + font * 1.1}" font-family="Arial, Helvetica, sans-serif" font-size="${font}" font-weight="700" fill="#fff">${esc(label)}</text>`;
+        const lw = Math.min(w, label.length * font * 0.58 + font);
+        const lx = Math.max(0, Math.min(x, w - lw)); // keep the label inside the photo
+        // above the box, else inside its top, else below; then step down until it is free
+        let ly = y - lh >= 0 ? y - lh : y;
+        for (let k = 0; k < 40 && hits({ x: lx, y: ly, w: lw, h: lh }); k++) ly = Math.min(h - lh, ly + lh + 2);
+        placed.push({ x: lx, y: ly, w: lw, h: lh });
+        boxes.push(`<rect x="${x}" y="${y}" width="${bw}" height="${bh}" fill="${color}" fill-opacity="0.18" stroke="${color}" stroke-width="${stroke}" rx="${stroke * 2}"/>`);
+        labels.push(`<rect x="${lx}" y="${ly}" width="${lw}" height="${lh}" fill="${color}" rx="${stroke}"/>
+<text x="${lx + font * 0.5}" y="${ly + font * 1.1}" font-family="Arial, Helvetica, sans-serif" font-size="${font}" font-weight="700" fill="#fff">${esc(label)}</text>`);
     });
+    const shapes = [...boxes, ...labels]; // labels on top of every box
     const banner = `<rect x="0" y="${h - font * 1.9}" width="${w}" height="${font * 1.9}" fill="#0f172a" fill-opacity="0.75"/>
 <text x="${font * 0.6}" y="${h - font * 0.6}" font-family="Arial, Helvetica, sans-serif" font-size="${font * 0.85}" fill="#fff">AI damage highlight (Gemini) - ${damages.length ? `${damages.length} damaged area${damages.length > 1 ? 's' : ''}` : 'no visible damage found'}</text>`;
     const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">${shapes.join('')}${banner}</svg>`);
