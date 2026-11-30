@@ -663,7 +663,7 @@ try {
         await S.upload(`/survey/${t}/files/dl`, PNG2, 'image/png', 'survey-dl-back.png'); // re-take replaces the back only
         check('walk-around video upload', (await S.upload(`/survey/${t}/files/survey-video`, Buffer.from('webm-bytes'), 'video/webm', 'walk-around.webm')).status === 201);
         check('video only as survey-video', (await S.upload(`/survey/${t}/files/vehicle-photos`, Buffer.from('v'), 'video/webm', 'v.webm')).status === 400);
-        r = await S.post(`/survey/${t}/submit`, { owner: { ownerName: 'Amit Verma', odometer: '12000', registrationNumber: 'DL 01 AB 1234' }, declarations: { customer: true, inspector: true }, recommendation: 'approved' });
+        r = await S.post(`/survey/${t}/submit`, { owner: { ownerName: 'Amit Verma', odometer: '12000', registrationNumber: 'DL 01 AB 1234' }, declarations: { customer: true, inspector: true }, inspection: { location: 'Sector 62, Noida', latitude: '28.628000', longitude: '77.379000', gpsAccuracyM: '20' }, recommendation: 'approved' });
         check('survey submitted', r.status === 200 && r.data.fileCount === 4, r.data);
         check('second submit -> 409', (await S.post(`/survey/${t}/submit`, {})).status === 409);
         check('no uploads after submit', (await S.upload(`/survey/${t}/files/vehicle-photos`, PNG, 'image/png', 'late.png')).status === 409);
@@ -686,6 +686,7 @@ try {
             check('highlighted photo is a JPEG', hf?.status === 200 && buf[0] === 0xff && buf[1] === 0xd8);
         }
         check('run the AI again from the DMS', (await AG2.post(`/claims/${claimId}/survey/ai`)).status === 202 || true);
+        check('DMS shows where the survey was done (place name + lat/long)', r.data?.survey?.inspection?.some((x) => x.label === 'Survey Location' && x.value === 'Sector 62, Noida') && r.data.survey.inspection.some((x) => x.label === 'Latitude'), r.data?.survey?.inspection);
         check('DMS shows the customer survey details', !!sv?.submittedAt && sv.owner.some((x) => x.label === 'Owner Name' && x.value === 'Amit Verma') && sv.owner.some((x) => x.label === 'Odometer Reading')
             && sv.declarations?.customer === true && sv.recommendation === 'approved' && sv.accessCount >= 0, sv);
         const rep = fromSurvey.find((f) => f.type === 'surveyor-report');

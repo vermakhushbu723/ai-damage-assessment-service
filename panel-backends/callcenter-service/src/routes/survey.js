@@ -111,6 +111,7 @@ export const SURVEY_LABELS = {
     ownerName: 'Owner Name', mobile: 'Mobile Number', email: 'Email ID', odometer: 'Odometer Reading',
     registrationNumber: 'Registration Number', state: 'State', registrationDate: 'Registration Date', product: 'Product',
     make: 'Make', model: 'Model', variant: 'Variant', manufacturingYear: 'Manufacturing Year',
+    location: 'Survey Location', latitude: 'Latitude', longitude: 'Longitude', gpsAccuracyM: 'GPS Accuracy (m)',
 };
 export const surveyLabel = (k) => SURVEY_LABELS[k] ?? String(k).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (x) => x.toUpperCase());
 const RECOMMENDATION = { pending: 'Pending', approved: 'Approved', rejected: 'Rejected' };
