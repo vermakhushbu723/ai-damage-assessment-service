@@ -60,22 +60,47 @@ export function parseDamages(text) {
         .slice(0, 20);
 }
 
-/** Calls Gemini for one photo; returns the damage list. Throws on API errors. */
-export async function detectDamage(buf, mime) {
+/** Rate / quota limit of the Gemini key (HTTP 429 / RESOURCE_EXHAUSTED). */
+export class QuotaError extends Error {}
+export const isQuotaError = (err) => err instanceof QuotaError;
+
+/** Seconds Gemini asks us to wait (RetryInfo.retryDelay "23s"), else null. */
+function retryDelayOf(body) {
+    const info = (body?.error?.details ?? []).find((d) => String(d['@type'] ?? '').includes('RetryInfo'));
+    const s = Number.parseFloat(String(info?.retryDelay ?? '').replace(/s$/, ''));
+    return Number.isFinite(s) ? s : null;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Calls Gemini for one photo; returns the damage list. When the key's rate
+ * limit is hit, waits as long as Gemini asks (or 20 s) and tries again, up to
+ * 4 times; then throws a QuotaError.
+ */
+export async function detectDamage(buf, mime, { retries = 4 } = {}) {
     if (!settings.geminiApiKey) throw new Error('GEMINI_API_KEY is not set');
-    const res = await fetch(`${settings.geminiApiUrl}/models/${encodeURIComponent(settings.geminiModel)}:generateContent`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.geminiApiKey },
-        body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ inline_data: { mime_type: mime, data: buf.toString('base64') } }, { text: PROMPT }] }],
-            generationConfig: { temperature: 0, responseMimeType: 'application/json' },
-        }),
-        signal: AbortSignal.timeout(60_000),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body?.error?.message || `Gemini error ${res.status}`);
-    const text = (body?.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('');
-    return parseDamages(text);
+    for (let attempt = 0; ; attempt++) {
+        const res = await fetch(`${settings.geminiApiUrl}/models/${encodeURIComponent(settings.geminiModel)}:generateContent`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.geminiApiKey },
+            body: JSON.stringify({
+                contents: [{ role: 'user', parts: [{ inline_data: { mime_type: mime, data: buf.toString('base64') } }, { text: PROMPT }] }],
+                generationConfig: { temperature: 0, responseMimeType: 'application/json' },
+            }),
+            signal: AbortSignal.timeout(60_000),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (res.ok) {
+            const text = (body?.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('');
+            return parseDamages(text);
+        }
+        const quota = res.status === 429 || body?.error?.status === 'RESOURCE_EXHAUSTED';
+        if (!quota) throw new Error(body?.error?.message || `Gemini error ${res.status}`);
+        if (attempt >= retries) throw new QuotaError('AI limit reached');
+        const wait = Math.min(65, Math.max(2, retryDelayOf(body) ?? 20 * (attempt + 1)));
+        await sleep(settings.geminiRetryScale * wait * 1000);
+    }
 }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);

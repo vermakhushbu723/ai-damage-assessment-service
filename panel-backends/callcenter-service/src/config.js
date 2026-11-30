@@ -60,6 +60,8 @@ export const settings = {
     // Empty key = photos go to the DMS without AI highlights.
     geminiApiKey: process.env.GEMINI_API_KEY || '',
     geminiModel: process.env.GEMINI_MODEL || 'gemini-3.5-flash',
+    // Waits on the key's rate limit are multiplied by this (tests use a tiny value).
+    geminiRetryScale: Number(process.env.GEMINI_RETRY_SCALE || 1),
     geminiApiUrl: (process.env.GEMINI_API_URL || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, ''),
 
     // Claim TAT shown in the claim header (SLA Risk after this many hours open).

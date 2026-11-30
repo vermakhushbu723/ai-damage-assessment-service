@@ -16,7 +16,6 @@ import { sendPdf } from '../utils/pdf.js';
 import { fmtDateTime, inr, csvCell } from '../utils/format.js';
 import { loadClaim } from './claims.js';
 import { geminiConfigured, isRunning, runSurveyAi } from '../services/surveyAi.js';
-import { settings } from '../config.js';
 
 /** AI available: Gemini (preferred) or the AI ILA service. */
 const aiReady = () => geminiConfigured() || aiConfigured();
@@ -141,7 +140,9 @@ async function ilaState(row) {
         claim,
         ai: {
             configured: aiReady(),
-            engine: geminiConfigured() ? `Gemini ${settings.geminiModel}` : aiConfigured() ? 'AI ILA service' : null,
+            engine: aiReady() ? 'AI' : null,
+            // photos the AI could not check in the last run (limit reached) -- Re-run AI checks just these
+            unchecked: review.status === 'done' ? review.unchecked ?? 0 : 0,
             status: isRunning(row.id) ? 'running' : review.status === 'running' ? 'failed' : review.status ?? 'not-run',
             progress: review.progress ?? null,
             error: review.error ?? null,
@@ -198,7 +199,7 @@ async function ilaState(row) {
             steps,
             stats: feedbackStats(),
             pipeline: geminiConfigured()
-                ? { label: 'Gemini connected', healthy: true, version: settings.geminiModel }
+                ? { label: 'AI connected', healthy: true, version: '' }
                 : aiConfigured()
                 ? { label: retraining ? 'Pipeline healthy' : 'AI service unreachable', healthy: !!retraining, version: review.model ?? 'model —' }
                 : { label: 'AI not connected', healthy: false, version: 'AI_SERVICE_URL not set' },
@@ -227,7 +228,7 @@ router.post('/claims/:id/ai-ila/run', EDIT, asyncHandler(async (req, res) => {
         if (isRunning(row.id)) throw conflict('Gemini is already checking the photos of this claim.');
         runSurveyAi(row.id, { all: true }).catch((err) => console.error('[gemini-ila]', err));
         await new Promise((r) => setImmediate(r));
-        audit(row.id, 'AI assessment started', `Gemini on ${photos.length} photo(s)`, actorOf(req));
+        audit(row.id, 'AI assessment started', `${photos.length} photo(s)`, actorOf(req));
         return res.status(202).json(await ilaState(findClaimRow(row.id)));
     }
 

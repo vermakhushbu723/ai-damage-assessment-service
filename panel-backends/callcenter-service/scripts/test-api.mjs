@@ -51,13 +51,14 @@ const cc = start('cc', root, {
     SUPERADMIN_SERVICE_URL: `http://127.0.0.1:${SA_PORT}`, SUPERADMIN_SERVICE_KEY: KEY,
     NOTIFY_WEBHOOK_URL: `http://127.0.0.1:${MOCK_PORT}/notify`, AI_SERVICE_URL: `http://127.0.0.1:${MOCK_PORT}`,
     SURVEY_LINK_BASE: 'https://survey.test/s', MAX_UPLOAD_MB: '1', PUBLIC_URL: `http://127.0.0.1:${CC_PORT}`,
-    GEMINI_API_KEY: 'gem-test-key', GEMINI_MODEL: 'gemini-test', GEMINI_API_URL: `http://127.0.0.1:${MOCK_PORT}/gemini`,
+    GEMINI_API_KEY: 'gem-test-key', GEMINI_MODEL: 'gemini-test', GEMINI_RETRY_SCALE: '0.001', GEMINI_API_URL: `http://127.0.0.1:${MOCK_PORT}/gemini`,
 });
 
 // Stand-in message gateway + AI service.
 const sent = [];
 const corrections = [];
 const geminiCalls = [];
+let geminiQuotaOnce = false; // next Gemini call answers 429 (rate limit), once
 let gatewayFails = false;
 const readBody = (req) => new Promise((resolve) => {
     const chunks = [];
@@ -92,6 +93,11 @@ const mock = http.createServer(async (req, res) => {
         return res.end('{}');
     }
     if (req.url.startsWith('/gemini/models/')) {
+        if (geminiQuotaOnce) {
+            geminiQuotaOnce = false;
+            res.statusCode = 429;
+            return res.end(JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'You exceeded your current quota', details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '1s' }] } }));
+        }
         // Stand-in Gemini generateContent: one damaged area per photo.
         const b = JSON.parse(body.toString());
         geminiCalls.push({ url: req.url, key: req.headers['x-goog-api-key'], mime: b.contents?.[0]?.parts?.[0]?.inline_data?.mime_type, hasImage: !!b.contents?.[0]?.parts?.[0]?.inline_data?.data });
@@ -398,13 +404,26 @@ try {
     // ---------- AI ILA ----------
     r = await H.get(`/claims/${claimId}/ai-ila`);
     check('AI ILA before run', r.data.ai.configured && r.data.ai.status === 'not-run' && r.data.images.length === 3 && r.data.rows.length === 0, r.data.ai);
+    geminiQuotaOnce = true; // the first photo hits the key's limit once -> waited and tried again
+    const callsBefore = geminiCalls.length;
     r = await H.post(`/claims/${claimId}/ai-ila/run`);
-    check('Run AI: DMS photos go to Gemini in the background', r.status === 202 && r.data.ai.status === 'running' && r.data.ai.engine === 'Gemini gemini-test', r.data?.ai ?? r.data);
+    check('Run AI: DMS photos go to the AI in the background (no model name shown)', r.status === 202 && r.data.ai.status === 'running' && r.data.ai.engine === 'AI', r.data?.ai ?? r.data);
     for (let k = 0; k < 60 && r.data?.ai?.status === 'running'; k++) {
         await new Promise((x) => setTimeout(x, 250));
         r = await H.get(`/claims/${claimId}/ai-ila`);
     }
-    check('Gemini -> AI ILA: 3 photos -> 6 rows', r.data.ai.status === 'done' && r.data.rows.length === 6 && r.data.ai.model === 'Gemini gemini-test', r.data?.ai ?? r.data);
+    check('Gemini -> AI ILA: 3 photos -> 6 rows (rate limit waited out)', r.data.ai.status === 'done' && r.data.rows.length === 6 && r.data.ai.model === 'AI' && r.data.ai.unchecked === 0 && geminiCalls.length - callsBefore === 3, { ai: r.data?.ai, calls: geminiCalls.length - callsBefore });
+    {
+        // Re-run: photos already checked are not sent again
+        const before = geminiCalls.length;
+        let rr = await H.post(`/claims/${claimId}/ai-ila/run`);
+        for (let k = 0; k < 60 && rr.data?.ai?.status === 'running'; k++) {
+            await new Promise((x) => setTimeout(x, 250));
+            rr = await H.get(`/claims/${claimId}/ai-ila`);
+        }
+        check('Re-run AI keeps the checked photos (no new AI calls)', rr.data.ai.status === 'done' && rr.data.rows.length === 6 && geminiCalls.length === before, { calls: geminiCalls.length - before });
+        r = rr;
+    }
     {
         const d = (await H.get(`/claims/${claimId}/documents`)).data;
         check('Gemini highlighted copies of the 3 photos are in the DMS', d.files.filter((f) => f.type === 'ai-damage').length === 3, d.files.map((f) => f.type));

@@ -24,7 +24,7 @@ import { damageItems, aiEstimate } from './assessment.js';
 import { syncClaim } from './sync.js';
 import { nextSequentialId } from '../utils/ids.js';
 import { inr } from '../utils/format.js';
-import { AI_ACTOR, detectDamage, highlight } from './geminiDamage.js';
+import { AI_ACTOR, detectDamage, highlight, isQuotaError } from './geminiDamage.js';
 
 const CUSTOMER_ID = 'survey-link';
 const running = new Set();
@@ -40,6 +40,9 @@ function saveAi(claimId, patch) {
     setClaimFields(claimId, { link: JSON.stringify(link) });
     return link.survey.ai;
 }
+
+/** The last AI run of the claim (link.survey.ai). */
+const cachedAi = (claimId) => parseJson(db.prepare('SELECT link FROM claims WHERE id = ?').get(claimId)?.link, {}).survey?.ai ?? null;
 
 /** AI ILA progress (aiReview doc) -- merged into what is already there. */
 function saveReview(claimId, patch) {
@@ -61,7 +64,8 @@ function fillAiIla(claimId, results, startedMs) {
     const now = nowIso();
     const rows = results.flatMap((r) => (r.damages ?? []).map((d) => ({ r, d })));
     transaction(() => {
-        db.prepare("UPDATE damage_items SET deleted_at = ? WHERE claim_id = ? AND source = 'ai' AND deleted_at IS NULL").run(now, claimId);
+        // A new AI run replaces the AI rows; replaced rows are not reviewer corrections, so they go.
+        db.prepare("DELETE FROM damage_items WHERE claim_id = ? AND source = 'ai' AND deleted_at IS NULL").run(claimId);
         for (const { r, d } of rows) {
             const values = {
                 part: d.part,
@@ -81,7 +85,7 @@ function fillAiIla(claimId, results, startedMs) {
         }
         const total = aiEstimate(damageItems(claimId));
         setClaimFields(claimId, { amount: total });
-        saveReview(claimId, { status: 'done', error: null, model: `Gemini ${settings.geminiModel}`, placeholderModel: false, runAt: now, processingMs: Date.now() - startedMs, progress: null });
+        saveReview(claimId, { status: 'done', error: null, model: 'AI', placeholderModel: false, runAt: now, processingMs: Date.now() - startedMs, progress: null, unchecked: results.filter((r) => r.error).length });
         audit(claimId, 'AI ILA filled by Gemini', `${rows.length} damage(s) · ₹${inr(total)} -- assessment (Handler ILA) drafted from these rows`, AI_ACTOR);
     });
     syncClaim(claimId).catch(() => {});
@@ -102,13 +106,24 @@ export async function runSurveyAi(claimId, { all = false } = {}) {
     running.add(claimId);
     const started = Date.now();
     const toIla = ilaOpen(claimId);
+    // Re-run: photos already checked keep their result (no new AI call, the key's limit is spent only on the rest).
+    const previous = new Map((cachedAi(claimId)?.results ?? []).filter((r) => !r.error && r.docId).map((r) => [r.sourceId, r]));
     saveAi(claimId, { status: 'running', model: settings.geminiModel, photos: photos.length, done: 0, failed: 0, results: [], startedAt: nowIso(), finishedAt: null, error: null, ilaRows: null });
     if (toIla) saveReview(claimId, { status: 'running', error: null, progress: { done: 0, photos: photos.length } });
     const results = [];
     let failed = 0;
     try {
-        // Step 2: Gemini, 3 photos at a time (each call takes ~10-30 s).
+        // One photo at a time, a little apart: the key's per-minute limit is small.
+        let calls = 0;
         const one = async (d) => {
+            const kept = previous.get(d.id);
+            if (kept) {
+                results.push(kept);
+                saveAi(claimId, { done: results.length, failed, results });
+                if (toIla) saveReview(claimId, { progress: { done: results.length, photos: photos.length } });
+                return;
+            }
+            if (calls++) await new Promise((r) => setTimeout(r, settings.geminiRetryScale * 4000));
             try {
                 const original = readFile(claimId, d.stored_name);
                 if (!original) throw new Error('file missing');
@@ -121,15 +136,13 @@ export async function runSurveyAi(claimId, { all = false } = {}) {
                 results.push({ sourceId: d.id, sourceName: d.file_name, docId: doc.id, damages });
             } catch (err) {
                 failed += 1;
-                results.push({ sourceId: d.id, sourceName: d.file_name, error: String(err?.message ?? err).slice(0, 200) });
+                results.push({ sourceId: d.id, sourceName: d.file_name, error: isQuotaError(err) ? 'AI limit reached' : String(err?.message ?? err).slice(0, 200) });
             }
             saveAi(claimId, { done: results.length, failed, results });
             if (toIla) saveReview(claimId, { progress: { done: results.length, photos: photos.length } });
         };
         const queue = [...photos];
-        await Promise.all(Array.from({ length: Math.min(3, queue.length) }, async () => {
-            while (queue.length) await one(queue.shift());
-        }));
+        while (queue.length) await one(queue.shift());
         // Same order as the photos.
         const order = new Map(photos.map((d, i) => [d.id, i]));
         results.sort((a, b) => order.get(a.sourceId) - order.get(b.sourceId));
@@ -139,7 +152,7 @@ export async function runSurveyAi(claimId, { all = false } = {}) {
         // Step 3 (+4): AI ILA rows -> assessment draft.
         let ilaRows = null;
         if (status === 'done' && toIla && ilaOpen(claimId)) ilaRows = fillAiIla(claimId, results, started);
-        else if (toIla) saveReview(claimId, { status: status === 'failed' ? 'failed' : 'done', error: status === 'failed' ? results[0]?.error : null, progress: null });
+        else if (toIla) saveReview(claimId, { status: status === 'failed' ? 'failed' : 'done', error: status === 'failed' ? results[0]?.error : null, progress: null, unchecked: failed });
         return saveAi(claimId, { results, status, finishedAt: nowIso(), damagesFound: found, ilaRows, error: status === 'failed' ? results[0]?.error : null });
     } catch (err) {
         if (toIla) saveReview(claimId, { status: 'failed', error: String(err?.message ?? err).slice(0, 200), progress: null });
