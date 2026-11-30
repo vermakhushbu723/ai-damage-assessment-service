@@ -315,7 +315,11 @@ try {
     const other = firstHandler === h1.id ? h2 : h1;
     check('reassign needs a reason', (await H.post(`/claims/${claimId}/handler`, { handlerId: other.id })).status === 400);
     r = await H.post(`/claims/${claimId}/handler`, { handlerId: other.id, reason: 'workload', remark: 'supervisor' });
-    check('reassign claim', r.status === 200 && r.data.handlerId === other.id, r.data);
+    check('reassign claim after allocation (stage stays, history kept)', r.status === 200 && r.data.handlerId === other.id && r.data.stage === 'claim-details', r.data);
+    {
+        const hh = (await H.get(`/claims/${claimId}/handler`)).data;
+        check('Change Handler: new handler shown with reason + history', hh.current?.id === other.id && /Workload Balancing/.test(hh.current.method) && hh.history.some((e) => e.action === 'Reassigned' && e.reason === 'Workload Balancing' && e.remark), hh);
+    }
     check('assigned=1 follows the reassignment', (await assignedTo(H)).includes(claimId) === (meId === other.id));
     check('one of the two handlers was the signed-in handler (positive case ran)', meId === firstHandler || meId === other.id);
     check('Admin portal sees the new handler', (await A.get(`/claims/${claimNo}`)).data.handlerId === other.id);
