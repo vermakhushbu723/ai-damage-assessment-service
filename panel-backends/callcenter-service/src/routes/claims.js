@@ -291,7 +291,8 @@ function cleanIntimation(input) {
         }
     }
     if (out.insuredEmail && !isEmail(out.insuredEmail)) throw badRequest('Insured email ID is not a valid email address.');
-    if (out.intimationSource && !SOURCES.includes(out.intimationSource)) throw badRequest(`Intimation source must be one of: ${SOURCES.join(', ')}.`);
+    // Dropdowns on the intimation can be edited (a typed value is allowed); keep it short.
+    if (out.intimationSource && String(out.intimationSource).length > 40) throw badRequest('Intimation source is too long (max 40 characters).');
     if (out.registrationNumber) out.registrationNumber = out.registrationNumber.toUpperCase();
     return out;
 }
