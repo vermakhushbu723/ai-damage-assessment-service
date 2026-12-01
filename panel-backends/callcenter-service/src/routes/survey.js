@@ -9,6 +9,7 @@ import { storeDocument, uploadName } from './documents.js';
 import { fmtDate, fmtDateTime } from '../utils/format.js';
 import { buildPdf } from '../utils/pdf.js';
 import { runSurveyAi } from '../services/surveyAi.js';
+import { signedFileUrl } from '../services/fileStore.js';
 
 // The customer's survey web link (ibimaassist.online/claim-weblink/...).
 // No sign-in: the link token is the key. The page reads the intimation
@@ -29,9 +30,12 @@ function claimForToken(token) {
     return row;
 }
 
-function assertOpen(row) {
+/** After the survey: the customer can still send the repair / reinspection photos and the repair bill. */
+const REPAIR_TYPES = ['repair-photos', 'repair-bill'];
+
+function assertOpen(row, { repair = false } = {}) {
     if (row.status === 'Closed') throw conflict('This claim is closed; the survey link no longer accepts uploads.');
-    if (parseJson(row.link, {}).survey?.submittedAt) throw conflict('This survey is already submitted.');
+    if (!repair && parseJson(row.link, {}).survey?.submittedAt) throw conflict('This survey is already submitted.');
 }
 
 const join = (...parts) => parts.filter(Boolean).join(', ') || null;
@@ -52,6 +56,7 @@ router.get('/survey/:token', (req, res) => {
         claimNo: row.claim_no,
         status: row.status,
         submittedAt: link.survey?.submittedAt ?? null,
+        repairSubmittedAt: link.survey?.repair?.submittedAt ?? null,
         insurer: { name: i.insurerName ?? null, claimNumber: i.insurerClaimNumber ?? null, policyNumber: i.policyNumber ?? null, policyType: i.policyType ?? null, product: i.product ?? null },
         insured: { name: i.insuredName ?? null, mobile: i.insuredContact ?? null, email: i.insuredEmail ?? null, address: i.insuredAddress ?? null },
         vehicle: {
@@ -77,6 +82,11 @@ router.get('/survey/:token', (req, res) => {
         driver: { name: i.driverName ?? null, licenseNumber: i.drivingLicenseNumber ?? null },
         workshop: { name: i.workshopName ?? null, contact: i.workshopContactNumber ?? null, address: join(i.workshopAddress, i.workshopCity) },
         uploaded: Object.fromEntries(files.map((f) => [f.type, f.n])),
+        // After the survey: the customer's vehicle photos (the repair / reinspection page shows them).
+        photos: link.survey?.submittedAt
+            ? db.prepare("SELECT id, file_name FROM documents WHERE claim_id = ? AND doc_type = 'vehicle-photos' AND uploaded_by = ? AND replaced_at IS NULL AND mime LIKE 'image/%' ORDER BY uploaded_at, id LIMIT 30")
+                .all(row.id, CUSTOMER.id).map((d) => ({ name: d.file_name, url: signedFileUrl(d.id) }))
+            : [],
     });
 });
 
@@ -89,13 +99,13 @@ router.put(
     express.raw({ type: () => true, limit: `${Math.max(settings.maxUploadMb, MAX_VIDEO_MB)}mb` }),
     (req, res) => {
         const row = claimForToken(req.params.token);
-        assertOpen(row);
         const type = req.params.type;
+        assertOpen(row, { repair: REPAIR_TYPES.includes(type) });
         if (!DOC_TYPES[type]) throw badRequest('Unknown document type.');
         const mime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
         const video = type === 'survey-video';
         if (video ? !VIDEO_MIME[mime] : !UPLOAD_MIME[mime]) throw badRequest(video ? 'The walk-around video must be WEBM, MP4 or MOV.' : 'Only JPG, PNG, WEBP or PDF files can be uploaded.');
-        if (type === 'vehicle-photos' && mime === 'application/pdf') throw badRequest('Vehicle photos must be images.');
+        if ((type === 'vehicle-photos' || type === 'repair-photos') && mime === 'application/pdf') throw badRequest('Photos must be images.');
         const buf = req.body;
         if (!Buffer.isBuffer(buf) || !buf.length) throw badRequest('The file is empty.');
         if (!video && buf.length > settings.maxUploadMb * 1024 * 1024) throw badRequest(`File is too large (max ${settings.maxUploadMb} MB).`);
@@ -178,6 +188,44 @@ router.post('/survey/:token/submit', (req, res) => {
     res.json({ ok: true, claimNo: row.claim_no, fileCount, submittedAt: at });
     // Then, in the background: the photos go to Gemini, highlighted copies to the DMS.
     setImmediate(() => runSurveyAi(row.id).catch((err) => console.error('[survey-ai]', err)));
+});
+
+/**
+ * POST /api/v1/survey/:token/repair -- after the survey: the under repair /
+ * reinspection photos and the repair bill (uploaded as repair-photos /
+ * repair-bill) are handed in. Can be sent again (more photos, the final bill).
+ */
+router.post('/survey/:token/repair', (req, res) => {
+    const row = claimForToken(req.params.token);
+    assertOpen(row, { repair: true });
+    const link = parseJson(row.link, {});
+    if (!link.survey?.submittedAt) throw badRequest('Submit the survey first.');
+    const count = (type) => db.prepare('SELECT COUNT(*) AS n FROM documents WHERE claim_id = ? AND doc_type = ? AND uploaded_by = ? AND replaced_at IS NULL').get(row.id, type, CUSTOMER.id).n;
+    const photos = count('repair-photos');
+    const bills = count('repair-bill');
+    if (!photos) throw badRequest('Upload the under repair / reinspection photo first.');
+    const at = nowIso();
+    link.survey.repair = { submittedAt: at, photos, bills, times: (link.survey.repair?.times ?? 0) + 1 };
+    const what = `${photos} repair photo${photos === 1 ? '' : 's'}${bills ? `, ${bills} repair bill${bills === 1 ? '' : 's'}` : ''}`;
+    transaction(() => {
+        setClaimFields(row.id, { link: JSON.stringify(link) });
+        insertCommunication(row.id, {
+            direction: 'received',
+            type: 'Repair Photos Submitted',
+            tag: 'Survey Link',
+            reference: `Files: ${photos + bills}`,
+            description: `Under repair / reinspection photos and repair bill submitted through the survey link (${what} in Documents DMS).`,
+            person: link.survey.owner?.ownerName || 'Customer',
+            personMeta: '(Survey Link)',
+            channel: 'Portal',
+            recipient: null,
+            status: 'Received',
+            at,
+        });
+        addEvent(row.id, { kind: 'survey', action: 'Repair Photos Submitted', detail: what, data: link.survey.repair, actor: CUSTOMER });
+        audit(row.id, 'Repair photos submitted', `Survey link · ${what}`, CUSTOMER);
+    });
+    res.json({ ok: true, claimNo: row.claim_no, photos, bills, submittedAt: at });
 });
 
 export default router;

@@ -111,6 +111,8 @@ export const DOC_TYPES = {
     aadhar: 'Aadhar Documents',
     'surveyor-report': 'Surveyor Report',
     'survey-video': 'Walk Around Video',
+    'repair-photos': 'Repair / Reinspection Photos',
+    'repair-bill': 'Repair Bill / Invoice',
     'ai-damage': 'AI Damage Highlights',
     other: 'Other Documents',
 };

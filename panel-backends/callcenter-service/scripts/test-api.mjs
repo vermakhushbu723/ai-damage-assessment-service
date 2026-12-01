@@ -724,6 +724,22 @@ try {
         check('"Survey Submitted" in Communication History', JSON.stringify(r.data).includes('Survey Submitted'), r.data);
         r = await AG2.get(`/claims/${claimId}`);
         check('claim link shows the survey submission', !!r.data.link.survey?.submittedAt && r.data.link.survey.owner.ownerName === 'Amit Verma', r.data.link);
+        {
+            // after the survey: repair / reinspection photos + repair bill
+            check('repair submit needs a repair photo', (await S.post(`/survey/${t}/repair`, {})).status === 400);
+            check('repair photo must be an image', (await S.upload(`/survey/${t}/files/repair-photos`, PDF, 'application/pdf', 'r.pdf')).status === 400);
+            check('repair photo upload after submit', (await S.upload(`/survey/${t}/files/repair-photos`, PNG, 'image/png', 'repair-1.png')).status === 201);
+            await S.upload(`/survey/${t}/files/repair-photos`, PNG2, 'image/png', 'repair-2.png');
+            check('repair bill upload (PDF)', (await S.upload(`/survey/${t}/files/repair-bill`, PDF, 'application/pdf', 'repair-bill.pdf')).status === 201);
+            const rp = await S.post(`/survey/${t}/repair`, {});
+            check('repair photos + bill submitted', rp.status === 200 && rp.data.photos === 2 && rp.data.bills === 1, rp.data);
+            const sp = (await S.get(`/survey/${t}`)).data;
+            check('survey page knows the repair submit + shows the vehicle photos', !!sp.repairSubmittedAt && sp.photos.length === 1 && sp.photos[0].url.startsWith('/files/'), sp.photos);
+            const dm = (await AG2.get(`/claims/${claimId}/documents`)).data;
+            check('DMS shows the repair photos + bill', dm.files.filter((f) => f.type === 'repair-photos').length === 2 && dm.files.some((f) => f.type === 'repair-bill' && f.typeLabel === 'Repair Bill / Invoice'), dm.files?.map((f) => f.type));
+            const cm = (await AG2.get(`/claims/${claimId}/communications`)).data;
+            check('Communication History: Repair Photos Submitted', JSON.stringify(cm).includes('Repair Photos Submitted'));
+        }
     }
 
     // ---------- remarks + audit trail ----------

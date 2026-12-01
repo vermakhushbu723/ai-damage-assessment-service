@@ -20,7 +20,7 @@ import { syncClaim } from '../services/sync.js';
 // one is marked replaced. Photos / other documents keep every file.
 
 /** Types where every upload adds a file instead of replacing the last one. */
-const MULTI = ['vehicle-photos', 'other', 'kyc', 'aadhar', 'surveyor-report', 'survey-video', 'ai-damage'];
+const MULTI = ['vehicle-photos', 'other', 'kyc', 'aadhar', 'surveyor-report', 'survey-video', 'ai-damage', 'repair-photos', 'repair-bill'];
 
 export const toDocument = (d) => ({
     id: d.id,
