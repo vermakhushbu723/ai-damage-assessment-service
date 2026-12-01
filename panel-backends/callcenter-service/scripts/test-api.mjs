@@ -416,8 +416,8 @@ try {
     // ---------- AI ILA ----------
     r = await H.get(`/claims/${claimId}/ai-ila`);
     check('AI ILA before run', r.data.ai.configured && r.data.ai.status === 'not-run' && r.data.images.length === 3 && r.data.rows.length === 0, r.data.ai);
-    geminiQuotaOnce = true; // the first photo hits the key's limit once -> waited and tried again
-    geminiBusyCalls = 3; // ...then the model is busy ("high demand") 3 times -> 2 retries, then the fallback model
+    geminiQuotaOnce = true; // the first photo hits the main model's limit -> straight to the fallback model
+    geminiBusyCalls = 3; // the next photo: model busy ("high demand") 3 times -> 2 retries, then the fallback model
     const callsBefore = geminiCalls.length;
     r = await H.post(`/claims/${claimId}/ai-ila/run`);
     check('Run AI: DMS photos go to the AI in the background (no model name shown)', r.status === 202 && r.data.ai.status === 'running' && r.data.ai.engine === 'AI', r.data?.ai ?? r.data);
@@ -425,8 +425,8 @@ try {
         await new Promise((x) => setTimeout(x, 250));
         r = await H.get(`/claims/${claimId}/ai-ila`);
     }
-    check('Gemini -> AI ILA: 3 photos -> 6 rows (rate limit + busy model waited out)', r.data.ai.status === 'done' && r.data.rows.length === 6 && r.data.ai.model === 'AI' && r.data.ai.unchecked === 0 && geminiCalls.length - callsBefore === 2, { ai: r.data?.ai, calls: geminiCalls.length - callsBefore });
-    check('Gemini "high demand" (503): retried, then the fallback model checked the photo', geminiBusyCalls === 0 && geminiFallbackCalls.length === 1 && r.data.insights.donuts.map((d) => d.key).join() === 'confidence,damage-score,fraud,image-quality', { busy: geminiBusyCalls, fallback: geminiFallbackCalls.length, donuts: r.data?.insights?.donuts });
+    check('Gemini -> AI ILA: 3 photos -> 6 rows (rate limit + busy model waited out)', r.data.ai.status === 'done' && r.data.rows.length === 6 && r.data.ai.model === 'AI' && r.data.ai.unchecked === 0 && geminiCalls.length - callsBefore === 1, { ai: r.data?.ai, calls: geminiCalls.length - callsBefore });
+    check('Gemini limit (429) / "high demand" (503): the fallback model checked those photos', geminiBusyCalls === 0 && geminiFallbackCalls.length === 2 && r.data.insights.donuts.map((d) => d.key).join() === 'confidence,damage-score,fraud,image-quality', { busy: geminiBusyCalls, fallback: geminiFallbackCalls.length, donuts: r.data?.insights?.donuts });
     {
         // Re-run: photos already checked are not sent again
         const before = geminiCalls.length;

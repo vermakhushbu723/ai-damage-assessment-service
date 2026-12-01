@@ -99,7 +99,8 @@ async function callModel(model, buf, mime) {
 
 /**
  * Calls Gemini for one photo; returns the damage list.
- * - Rate limit (429): waits as long as Gemini asks (or 20 s) and tries again, up to `retries` times; then QuotaError.
+ * - Rate limit (429): moves on to the next model of GEMINI_FALLBACK_MODELS; on the last one waits as
+ *   long as Gemini asks (or 20 s) and tries again, up to `retries` times; then QuotaError.
  * - Model busy ("high demand" / 503): tries again after 3 s and 8 s, then moves on to the next
  *   model of GEMINI_FALLBACK_MODELS (also when a model is not found), so the run still finishes.
  */
@@ -107,7 +108,9 @@ export async function detectDamage(buf, mime, { retries = 4 } = {}) {
     if (!settings.geminiApiKey) throw new Error('GEMINI_API_KEY is not set');
     const models = [...new Set([settings.geminiModel, ...(settings.geminiFallbackModels ?? [])])];
     let lastError = null;
-    for (const model of models) {
+    let quotaHit = false;
+    for (const [n, model] of models.entries()) {
+        const last = n === models.length - 1;
         let quota = 0;
         let busy = 0;
         for (;;) {
@@ -117,7 +120,10 @@ export async function detectDamage(buf, mime, { retries = 4 } = {}) {
                 return parseDamages(text);
             }
             if (status === 429 || body?.error?.status === 'RESOURCE_EXHAUSTED') {
-                if (quota >= retries) throw new QuotaError('AI limit reached');
+                quotaHit = true;
+                lastError = new QuotaError('AI limit reached');
+                if (!last) break; // this model's limit is used up -> the next model at once
+                if (quota >= retries) throw lastError;
                 const wait = Math.min(65, Math.max(2, retryDelayOf(body) ?? 20 * (quota + 1)));
                 quota++;
                 await sleep(settings.geminiRetryScale * wait * 1000);
@@ -133,6 +139,7 @@ export async function detectDamage(buf, mime, { retries = 4 } = {}) {
             throw lastError;
         }
     }
+    if (quotaHit && lastError instanceof QuotaError) throw lastError;
     throw new Error(`AI is busy right now (${lastError?.message ?? 'no model answered'}). Please tap Re-run AI in a minute.`);
 }
 
