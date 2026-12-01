@@ -57,6 +57,8 @@ router.get('/survey/:token', (req, res) => {
         status: row.status,
         submittedAt: link.survey?.submittedAt ?? null,
         repairSubmittedAt: link.survey?.repair?.submittedAt ?? null,
+        // The repair bill page (last page of the link) is done: the link shows "Form Already Submitted".
+        repairCompletedAt: link.survey?.repair?.completedAt ?? null,
         insurer: { name: i.insurerName ?? null, claimNumber: i.insurerClaimNumber ?? null, policyNumber: i.policyNumber ?? null, policyType: i.policyType ?? null, product: i.product ?? null },
         insured: { name: i.insuredName ?? null, mobile: i.insuredContact ?? null, email: i.insuredEmail ?? null, address: i.insuredAddress ?? null },
         vehicle: {
@@ -194,6 +196,7 @@ router.post('/survey/:token/submit', (req, res) => {
  * POST /api/v1/survey/:token/repair -- after the survey: the under repair /
  * reinspection photos and the repair bill (uploaded as repair-photos /
  * repair-bill) are handed in. Can be sent again (more photos, the final bill).
+ * { final: true } from the repair bill page (the last page) completes the link.
  */
 router.post('/survey/:token/repair', (req, res) => {
     const row = claimForToken(req.params.token);
@@ -205,7 +208,8 @@ router.post('/survey/:token/repair', (req, res) => {
     const bills = count('repair-bill');
     if (!photos) throw badRequest('Upload the under repair / reinspection photo first.');
     const at = nowIso();
-    link.survey.repair = { submittedAt: at, photos, bills, times: (link.survey.repair?.times ?? 0) + 1 };
+    const final = req.body?.final === true;
+    link.survey.repair = { submittedAt: at, completedAt: final ? at : link.survey.repair?.completedAt ?? null, photos, bills, times: (link.survey.repair?.times ?? 0) + 1 };
     const what = `${photos} repair photo${photos === 1 ? '' : 's'}${bills ? `, ${bills} repair bill${bills === 1 ? '' : 's'}` : ''}`;
     transaction(() => {
         setClaimFields(row.id, { link: JSON.stringify(link) });
@@ -225,7 +229,7 @@ router.post('/survey/:token/repair', (req, res) => {
         addEvent(row.id, { kind: 'survey', action: 'Repair Photos Submitted', detail: what, data: link.survey.repair, actor: CUSTOMER });
         audit(row.id, 'Repair photos submitted', `Survey link · ${what}`, CUSTOMER);
     });
-    res.json({ ok: true, claimNo: row.claim_no, photos, bills, submittedAt: at });
+    res.json({ ok: true, claimNo: row.claim_no, photos, bills, submittedAt: at, completedAt: link.survey.repair.completedAt });
 });
 
 export default router;

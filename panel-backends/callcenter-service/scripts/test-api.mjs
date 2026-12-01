@@ -732,7 +732,9 @@ try {
             await S.upload(`/survey/${t}/files/repair-photos`, PNG2, 'image/png', 'repair-2.png');
             check('repair bill upload (PDF)', (await S.upload(`/survey/${t}/files/repair-bill`, PDF, 'application/pdf', 'repair-bill.pdf')).status === 201);
             const rp = await S.post(`/survey/${t}/repair`, {});
-            check('repair photos + bill submitted', rp.status === 200 && rp.data.photos === 2 && rp.data.bills === 1, rp.data);
+            check('repair photos + bill submitted (not the last page yet)', rp.status === 200 && rp.data.photos === 2 && rp.data.bills === 1 && !rp.data.completedAt, rp.data);
+            const rf = await S.post(`/survey/${t}/repair`, { final: true });
+            check('repair bill page completes the link', rf.status === 200 && !!rf.data.completedAt && !!(await S.get(`/survey/${t}`)).data.repairCompletedAt, rf.data);
             const sp = (await S.get(`/survey/${t}`)).data;
             check('survey page knows the repair submit + shows the vehicle photos', !!sp.repairSubmittedAt && sp.photos.length === 1 && sp.photos[0].url.startsWith('/files/'), sp.photos);
             const dm = (await AG2.get(`/claims/${claimId}/documents`)).data;
