@@ -73,15 +73,15 @@ function retryDelayOf(body) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/**
- * Calls Gemini for one photo; returns the damage list. When the key's rate
- * limit is hit, waits as long as Gemini asks (or 20 s) and tries again, up to
- * 4 times; then throws a QuotaError.
- */
-export async function detectDamage(buf, mime, { retries = 4 } = {}) {
-    if (!settings.geminiApiKey) throw new Error('GEMINI_API_KEY is not set');
-    for (let attempt = 0; ; attempt++) {
-        const res = await fetch(`${settings.geminiApiUrl}/models/${encodeURIComponent(settings.geminiModel)}:generateContent`, {
+/** Gemini is busy / overloaded ("high demand", 500 / 502 / 503 / 504) -- worth a retry. */
+const isBusy = (status, body) =>
+    [500, 502, 503, 504].includes(status) ||
+    ['UNAVAILABLE', 'INTERNAL', 'DEADLINE_EXCEEDED'].includes(body?.error?.status) ||
+    /high demand|overloaded|try again later/i.test(body?.error?.message ?? '');
+
+async function callModel(model, buf, mime) {
+    try {
+        const res = await fetch(`${settings.geminiApiUrl}/models/${encodeURIComponent(model)}:generateContent`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.geminiApiKey },
             body: JSON.stringify({
@@ -90,17 +90,50 @@ export async function detectDamage(buf, mime, { retries = 4 } = {}) {
             }),
             signal: AbortSignal.timeout(60_000),
         });
-        const body = await res.json().catch(() => ({}));
-        if (res.ok) {
-            const text = (body?.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('');
-            return parseDamages(text);
-        }
-        const quota = res.status === 429 || body?.error?.status === 'RESOURCE_EXHAUSTED';
-        if (!quota) throw new Error(body?.error?.message || `Gemini error ${res.status}`);
-        if (attempt >= retries) throw new QuotaError('AI limit reached');
-        const wait = Math.min(65, Math.max(2, retryDelayOf(body) ?? 20 * (attempt + 1)));
-        await sleep(settings.geminiRetryScale * wait * 1000);
+        return { status: res.status, ok: res.ok, body: await res.json().catch(() => ({})) };
+    } catch (err) {
+        // network error / timeout: treat like a busy model
+        return { status: 503, ok: false, body: { error: { status: 'UNAVAILABLE', message: String(err?.message ?? err) } } };
     }
+}
+
+/**
+ * Calls Gemini for one photo; returns the damage list.
+ * - Rate limit (429): waits as long as Gemini asks (or 20 s) and tries again, up to `retries` times; then QuotaError.
+ * - Model busy ("high demand" / 503): tries again after 3 s and 8 s, then moves on to the next
+ *   model of GEMINI_FALLBACK_MODELS (also when a model is not found), so the run still finishes.
+ */
+export async function detectDamage(buf, mime, { retries = 4 } = {}) {
+    if (!settings.geminiApiKey) throw new Error('GEMINI_API_KEY is not set');
+    const models = [...new Set([settings.geminiModel, ...(settings.geminiFallbackModels ?? [])])];
+    let lastError = null;
+    for (const model of models) {
+        let quota = 0;
+        let busy = 0;
+        for (;;) {
+            const { ok, status, body } = await callModel(model, buf, mime);
+            if (ok) {
+                const text = (body?.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('');
+                return parseDamages(text);
+            }
+            if (status === 429 || body?.error?.status === 'RESOURCE_EXHAUSTED') {
+                if (quota >= retries) throw new QuotaError('AI limit reached');
+                const wait = Math.min(65, Math.max(2, retryDelayOf(body) ?? 20 * (quota + 1)));
+                quota++;
+                await sleep(settings.geminiRetryScale * wait * 1000);
+                continue;
+            }
+            lastError = new Error(body?.error?.message || `Gemini error ${status}`);
+            if (isBusy(status, body) && busy < 2) {
+                await sleep(settings.geminiRetryScale * [3, 8][busy] * 1000);
+                busy++;
+                continue;
+            }
+            if (isBusy(status, body) || status === 404 || body?.error?.status === 'NOT_FOUND') break; // next model
+            throw lastError;
+        }
+    }
+    throw new Error(`AI is busy right now (${lastError?.message ?? 'no model answered'}). Please tap Re-run AI in a minute.`);
 }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);

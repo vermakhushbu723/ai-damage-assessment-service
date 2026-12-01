@@ -60,6 +60,8 @@ export const settings = {
     // Empty key = photos go to the DMS without AI highlights.
     geminiApiKey: process.env.GEMINI_API_KEY || '',
     geminiModel: process.env.GEMINI_MODEL || 'gemini-3.5-flash',
+    // Tried in turn when the main model is busy ("high demand" / 503) or not found.
+    geminiFallbackModels: (process.env.GEMINI_FALLBACK_MODELS ?? 'gemini-2.5-flash,gemini-2.5-flash-lite').split(',').map((m) => m.trim()).filter(Boolean),
     // Waits on the key's rate limit are multiplied by this (tests use a tiny value).
     geminiRetryScale: Number(process.env.GEMINI_RETRY_SCALE || 1),
     geminiApiUrl: (process.env.GEMINI_API_URL || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, ''),

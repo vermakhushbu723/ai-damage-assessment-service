@@ -125,6 +125,10 @@ async function ilaState(row) {
         : incident <= policyEnd && (Number.isNaN(policyStart) || incident >= policyStart);
     const fraudFlags = [duplicates ? `${duplicates} duplicate image(s)` : null, previous.length ? `previous claim ${previous[0]}` : null].filter(Boolean);
     const retraining = await retrainingStats();
+    // Fraud probability (%): a small base, more for each red flag of this claim.
+    const fraudProbability = Math.min(99, 3 + (duplicates ? 40 : 0) + (previous.length ? 35 : 0) + (withinPolicy === false ? 20 : 0));
+    // Image quality (%): photo detail by file size (about 400 KB or more = full marks), averaged.
+    const imageQuality = photos.length ? Math.round(photos.reduce((s, p) => s + Math.min(100, 40 + (p.size / (400 * 1024)) * 60), 0) / photos.length) : null;
 
     const ran = review.status === 'done';
     const steps = [
@@ -158,8 +162,8 @@ async function ilaState(row) {
             donuts: [
                 { key: 'confidence', label: 'AI Confidence', value: confidence ?? 0, display: confidence === null ? '—' : `${confidence}%` },
                 { key: 'damage-score', label: 'Damage Score', value: damageScore ?? 0, display: damageScore === null ? '—' : `${damageScore}/100` },
-                { key: 'fraud', label: 'Fraud Flags', value: Math.min(100, fraudFlags.length * 50), display: String(fraudFlags.length).padStart(2, '0') },
-                { key: 'images', label: 'Images Reviewed', value: photos.length ? Math.round((photos.filter((p) => items.some((x) => x.documentId === p.id)).length / photos.length) * 100) : 0, display: `${photos.length}` },
+                { key: 'fraud', label: 'Fraud Probability', value: fraudProbability, display: `${String(fraudProbability).padStart(2, '0')}%` },
+                { key: 'image-quality', label: 'Image Quality', value: imageQuality ?? 0, display: imageQuality === null ? '—' : `${imageQuality}%` },
             ],
             rows: [
                 { key: 'duplicate', label: 'Duplicate Images', value: `${duplicates} Of ${photos.length}`, tone: duplicates ? 'text-red-500' : null },

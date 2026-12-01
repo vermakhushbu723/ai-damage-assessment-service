@@ -51,7 +51,7 @@ const cc = start('cc', root, {
     SUPERADMIN_SERVICE_URL: `http://127.0.0.1:${SA_PORT}`, SUPERADMIN_SERVICE_KEY: KEY,
     NOTIFY_WEBHOOK_URL: `http://127.0.0.1:${MOCK_PORT}/notify`, AI_SERVICE_URL: `http://127.0.0.1:${MOCK_PORT}`,
     SURVEY_LINK_BASE: 'https://survey.test/s', MAX_UPLOAD_MB: '1', PUBLIC_URL: `http://127.0.0.1:${CC_PORT}`,
-    GEMINI_API_KEY: 'gem-test-key', GEMINI_MODEL: 'gemini-test', GEMINI_RETRY_SCALE: '0.001', GEMINI_API_URL: `http://127.0.0.1:${MOCK_PORT}/gemini`,
+    GEMINI_API_KEY: 'gem-test-key', GEMINI_MODEL: 'gemini-test', GEMINI_FALLBACK_MODELS: 'gemini-test-lite', GEMINI_RETRY_SCALE: '0.001', GEMINI_API_URL: `http://127.0.0.1:${MOCK_PORT}/gemini`,
 });
 
 // Stand-in message gateway + AI service.
@@ -59,6 +59,8 @@ const sent = [];
 const corrections = [];
 const geminiCalls = [];
 let geminiQuotaOnce = false; // next Gemini call answers 429 (rate limit), once
+let geminiBusyCalls = 0; // this many main-model calls answer 503 "high demand"
+const geminiFallbackCalls = [];
 let gatewayFails = false;
 const readBody = (req) => new Promise((resolve) => {
     const chunks = [];
@@ -98,9 +100,15 @@ const mock = http.createServer(async (req, res) => {
             res.statusCode = 429;
             return res.end(JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'You exceeded your current quota', details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '1s' }] } }));
         }
+        const fallback = req.url.includes('gemini-test-lite:');
+        if (!fallback && geminiBusyCalls > 0) {
+            geminiBusyCalls--;
+            res.statusCode = 503;
+            return res.end(JSON.stringify({ error: { code: 503, status: 'UNAVAILABLE', message: 'This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.' } }));
+        }
         // Stand-in Gemini generateContent: one damaged area per photo.
         const b = JSON.parse(body.toString());
-        geminiCalls.push({ url: req.url, key: req.headers['x-goog-api-key'], mime: b.contents?.[0]?.parts?.[0]?.inline_data?.mime_type, hasImage: !!b.contents?.[0]?.parts?.[0]?.inline_data?.data });
+        (fallback ? geminiFallbackCalls : geminiCalls).push({ url: req.url, key: req.headers['x-goog-api-key'], mime: b.contents?.[0]?.parts?.[0]?.inline_data?.mime_type, hasImage: !!b.contents?.[0]?.parts?.[0]?.inline_data?.data });
         const text = JSON.stringify([
             { part: 'Front Bumper', damage: 'Crack', severity: 'Severe', action: 'Replace', confidence: 0.96, estimated_cost_inr: 48500, box_2d: [600, 100, 850, 400] },
             { part: 'Hood', damage: 'Scratch', severity: 'Minor', action: 'Repair', confidence: 0.82, estimated_cost_inr: 6800, box_2d: [200, 200, 350, 600] },
@@ -409,6 +417,7 @@ try {
     r = await H.get(`/claims/${claimId}/ai-ila`);
     check('AI ILA before run', r.data.ai.configured && r.data.ai.status === 'not-run' && r.data.images.length === 3 && r.data.rows.length === 0, r.data.ai);
     geminiQuotaOnce = true; // the first photo hits the key's limit once -> waited and tried again
+    geminiBusyCalls = 3; // ...then the model is busy ("high demand") 3 times -> 2 retries, then the fallback model
     const callsBefore = geminiCalls.length;
     r = await H.post(`/claims/${claimId}/ai-ila/run`);
     check('Run AI: DMS photos go to the AI in the background (no model name shown)', r.status === 202 && r.data.ai.status === 'running' && r.data.ai.engine === 'AI', r.data?.ai ?? r.data);
@@ -416,7 +425,8 @@ try {
         await new Promise((x) => setTimeout(x, 250));
         r = await H.get(`/claims/${claimId}/ai-ila`);
     }
-    check('Gemini -> AI ILA: 3 photos -> 6 rows (rate limit waited out)', r.data.ai.status === 'done' && r.data.rows.length === 6 && r.data.ai.model === 'AI' && r.data.ai.unchecked === 0 && geminiCalls.length - callsBefore === 3, { ai: r.data?.ai, calls: geminiCalls.length - callsBefore });
+    check('Gemini -> AI ILA: 3 photos -> 6 rows (rate limit + busy model waited out)', r.data.ai.status === 'done' && r.data.rows.length === 6 && r.data.ai.model === 'AI' && r.data.ai.unchecked === 0 && geminiCalls.length - callsBefore === 2, { ai: r.data?.ai, calls: geminiCalls.length - callsBefore });
+    check('Gemini "high demand" (503): retried, then the fallback model checked the photo', geminiBusyCalls === 0 && geminiFallbackCalls.length === 1 && r.data.insights.donuts.map((d) => d.key).join() === 'confidence,damage-score,fraud,image-quality', { busy: geminiBusyCalls, fallback: geminiFallbackCalls.length, donuts: r.data?.insights?.donuts });
     {
         // Re-run: photos already checked are not sent again
         const before = geminiCalls.length;
