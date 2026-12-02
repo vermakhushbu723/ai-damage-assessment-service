@@ -161,7 +161,7 @@ router.post('/survey/:token/submit', (req, res) => {
     const owner = Object.fromEntries(Object.entries(body.owner ?? {}).slice(0, 30).map(([k, v]) => [k.slice(0, 40), text(v)]));
     const inspection = Object.fromEntries(Object.entries(body.inspection ?? {}).slice(0, 30).map(([k, v]) => [k.slice(0, 40), text(v)]));
     const fileCount = db.prepare("SELECT COUNT(*) AS n FROM documents WHERE claim_id = ? AND uploaded_by = ? AND replaced_at IS NULL").get(row.id, CUSTOMER.id).n;
-    if (!fileCount) throw badRequest('Upload the vehicle photos before submitting the survey.');
+    if (!fileCount) throw badRequest('Upload at least one photo or document before submitting the survey.');
     const at = nowIso();
     const link = parseJson(row.link, {});
     const declarations = { customer: body.declarations?.customer === true, inspector: body.declarations?.inspector === true };

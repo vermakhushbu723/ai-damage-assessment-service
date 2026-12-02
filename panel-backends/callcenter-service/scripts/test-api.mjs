@@ -278,6 +278,12 @@ try {
     check('old unique-id endpoint is gone', (await AG2.post(`/claims/${claimId}/unique-id`)).status === 404);
     check('sending keeps the generated link', r.data.link.token === previewToken);
     const closedToken = r.data.link.token;
+    {
+        const pv = await fetch(r.data.link.url, { redirect: 'manual', headers: { 'User-Agent': 'WhatsApp/2.23.20.0 A' } });
+        const html = await pv.text();
+        const after = (await AG2.get(`/claims/${claimId}`)).data;
+        check('WhatsApp link preview names the claim\'s insurance company (not counted as opened)', pv.status === 200 && html.includes('og:title" content="iBima Assist - Demo Insurance Co"') && !html.includes('New India') && !after.link?.accessedAt, { status: pv.status, html: html.slice(0, 300), accessedAt: after.link?.accessedAt });
+    }
     const opened = await fetch(r.data.link.url, { redirect: 'manual' });
     check('survey link opens -> recorded + redirected to the survey page', opened.status === 302 && opened.headers.get('location').startsWith('https://survey.test/s?token='));
     check('gateway received both messages', sent.filter((m) => m.claimNo === claimNo).length === 2 && sent.some((m) => m.channel === 'Email' && m.to === 'amit.verma@test.in'));
