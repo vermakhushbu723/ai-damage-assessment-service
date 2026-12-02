@@ -517,6 +517,17 @@ try {
         check('per-part labour edit flows into Labour O/F/D', x.status === 200 && x.data.tables.labour.rows.find((y) => y.key === 'ofd').values[0] === ofdBefore + 500);
         x = await H.patch(`/claims/${claimId}/liability/parts/${one.id}`, { removeRefit: null });
         check('labour back to the standard rate', x.data.tables.labour.rows.find((y) => y.key === 'ofd').values[0] === ofdBefore);
+        {
+            // every table cell editable: HSN, price, Dep%, GST% of a row
+            let e = await H.patch(`/claims/${claimId}/liability/parts/${one.id}`, { hsnCode: '870899', partPrice: 10000, depreciationPct: 20, gstPct: 18 });
+            const row = e.data.parts.find((y) => y.id === one.id);
+            check('Handler ILA row: HSN / price / Dep% / GST% edited -> amounts recalculated', e.status === 200 && row.hsnCode === '870899' && row.depreciationPct === 20 && row.gstPct === 18
+                && row.depAmount === 2000 && (row.imt23 || row.netAmount === 8000) && Math.abs(row.gstAmount - row.netAmount * 0.18) < 0.02, row);
+            check('bad Dep% -> 400', (await H.patch(`/claims/${claimId}/liability/parts/${one.id}`, { depreciationPct: 150 })).status === 400);
+            e = await H.patch(`/claims/${claimId}/liability/parts/${one.id}`, { hsnCode: one.hsnCode, partPrice: one.partPrice, depreciationPct: null, gstPct: null });
+            const back = e.data.parts.find((y) => y.id === one.id);
+            check('Dep% / GST% back to the standard rate', back.gstPct === 28 && back.depreciationPct === one.depreciationPct && e.data.totals.netLiability === before, back);
+        }
         const added = await H.post(`/claims/${claimId}/liability/parts`, { part: 'Temp Part', material: 'Metal', action: 'Repair', allowed: 'Allowed' });
         const del = await H.del(`/claims/${claimId}/liability/parts/${added.data.parts.at(-1).id}`);
         check('Action > delete a part', del.status === 200 && !del.data.parts.some((y) => y.part === 'Temp Part') && del.data.totals.netLiability === before, del.data?.totals);
@@ -609,6 +620,56 @@ try {
     check('payment: transfer initiated -> Awaiting Transfer', (await decide(SM, { kind: 'payment', decision: 'transfer' })).data.status === 'Transfer Initiated' && (await SM.get('/approver/dashboard')).data.payments.rows.find((x) => x.claimId === claimId)?.status === 'Awaiting Transfer');
     check('payment: paid -> leaves the queue', (await decide(SM, { kind: 'payment', decision: 'paid' })).data.status === 'Paid' && !(await SM.get('/approver/dashboard')).data.payments.rows.some((x) => x.claimId === claimId));
     check('approver decisions are in the claim audit trail', ((await H.get(`/claims/${claimId}/audit`)).data.rows ?? (await H.get(`/claims/${claimId}/audit`)).data).some?.((e) => /ILA report authorized/.test(JSON.stringify(e))));
+
+    // ---------- National Manager > Fraud Triggers (data owned by the Admin portal) ----------
+    await mk({ roleKey: 'national-manager', name: 'Neeraj Kapoor', userId: 'neeraj.nm', email: 'neeraj@test.in', employeeId: 'NM-1001', contact: '9811000013' });
+    const NM = await signIn('neeraj.nm');
+    check('fraud: claim handler -> 403', (await H.get('/nm/fraud')).status === 403);
+    check('fraud: SCM -> 403', (await SM.get('/nm/fraud')).status === 403);
+    const before = (await NM.get('/nm/fraud/history')).data.total;
+    const k0 = (await NM.get('/nm/fraud')).data.kpis;
+    r = await call(ADMIN, 'POST', '/claims/ingest', { triggers: [{ id: 'TRG-T1', claim: claimNo, trigger: 'Duplicate Document', score: 50 }, { id: 'TRG-T2', claim: claimNo, trigger: 'Damage Mismatch', score: 30, status: 'Cleared' }] }, { headers: { 'X-Service-Key': KEY } });
+    check('fraud: claim system pushes 2 triggers', r.status === 200 || r.status === 201, r.data);
+    r = await NM.get('/nm/fraud');
+    check('fraud: routing matrix + safeguards + rules from the Admin portal', r.status === 200 && r.data.routing.matrix.length === 4 && r.data.routing.safeguards.length === 4 && r.data.rules.length >= 4, r.data);
+    check('fraud: KPIs from real triggers', r.data.kpis.activeTriggers === k0.activeTriggers + 1 && r.data.kpis.criticalOpen === k0.criticalOpen + 1 && r.data.kpis.autoCleared === k0.autoCleared + 1 && r.data.kpis.auditQueue === k0.auditQueue + 1, r.data.kpis);
+    check('fraud: open queue has the claim, routed by the matrix', r.data.openQueue.find((x) => x.id === 'TRG-T1')?.route === 'Hold Claim' && r.data.openQueue.find((x) => x.id === 'TRG-T1').claimId === claimId && !r.data.openQueue.some((x) => x.id === 'TRG-T2'), r.data.openQueue);
+    const matrix = r.data.routing.matrix.map((x) => (x.severity === 'Low' ? { ...x, active: false, recipient: 'System Log' } : x));
+    const safeguards = r.data.routing.safeguards.map((s, i) => (i === 3 ? { ...s, on: false } : s));
+    check('fraud: bad routing score -> 400', (await NM.put('/nm/fraud/routing', { matrix: [{ ...matrix[0], score: 'abc' }, ...matrix.slice(1)], safeguards })).status === 400);
+    r = await NM.put('/nm/fraud/routing', { matrix, safeguards });
+    check('fraud: Save routing', r.status === 200 && r.data.matrix.find((x) => x.severity === 'Low').active === false && r.data.safeguards[3].on === false, r.data);
+    check('fraud: Admin portal sees the saved routing', (await A.get('/settings/routing')).data.matrix.find((x) => x.severity === 'Low').recipient === 'System Log');
+    check('fraud: new rule needs a name -> 400', (await NM.post('/nm/fraud/rules', { stage: 'FLA', severity: 'High', score: 25, condition: 'x', action: 'y' })).status === 400);
+    r = await NM.post('/nm/fraud/rules', { rule: 'Very High Amount', stage: 'FLA', severity: 'High', score: 25, condition: 'Amount above 2 lakh', action: 'Route to audit', key: 'amount', threshold: 200000 });
+    check('fraud: Create Trigger -> draft', r.status === 201 && r.data.pending === true && r.data.active === true, r.data);
+    const newRule = r.data.id;
+    r = await NM.patch('/nm/fraud/rules/FR-1', { active: false });
+    check('fraud: switch a rule off -> draft', r.status === 200 && r.data.active === false && r.data.pending === true, r.data);
+    r = await NM.patch(`/nm/fraud/rules/${newRule}`, { score: 26, condition: 'Amount above 2 lakh (edited)' });
+    check('fraud: Edit a rule', r.data.score === 26 && /edited/.test(r.data.condition), r.data);
+    check('fraud: drafts counted', (await NM.get('/nm/fraud')).data.drafts === 2);
+    r = await NM.post('/nm/fraud/rules/publish');
+    check('fraud: Publish Rules', r.status === 200 && r.data.published === 2 && r.data.rules.every((x) => !x.pending), r.data);
+    r = await NM.post('/nm/fraud/simulate', { amount: 250000, priorClaims: 3, documents: 'Duplicate' });
+    check('fraud: simulation runs the active rules (switched-off rule skipped)', r.status === 200 && r.data.hits.some((h) => h.id === newRule) && r.data.hits.some((h) => h.rule === 'Duplicate Document') && !r.data.hits.some((h) => h.id === 'FR-1') && r.data.severity === 'Critical' && r.data.hold === 'Yes', r.data);
+    r = await NM.post('/nm/fraud/simulate', { amount: 1000, priorClaims: 0, documents: 'Original' });
+    check('fraud: clean claim -> no trigger', r.data.hits.length === 0 && r.data.action === 'No trigger', r.data);
+    check('fraud: bad simulation input -> 400', (await NM.post('/nm/fraud/simulate', { amount: -1, priorClaims: 0 })).status === 400);
+    check('fraud: delete a rule', (await NM.del(`/nm/fraud/rules/${newRule}`)).status === 200 && !(await NM.get('/nm/fraud')).data.rules.some((x) => x.id === newRule));
+    await NM.patch('/nm/fraud/rules/FR-1', { active: true });
+    await NM.post('/nm/fraud/rules/publish');
+    r = await NM.get('/nm/fraud/history');
+    check('fraud: trigger history lists both', r.data.total === before + 2 && r.data.rows.some((x) => x.id === 'TRG-T2'), r.data);
+    check('fraud: history status filter', (await NM.get('/nm/fraud/history?status=Cleared')).data.rows.every((x) => x.status === 'Cleared') && (await NM.get('/nm/fraud/history?status=Cleared')).data.total >= 1);
+    check('fraud: history date filter', (await NM.get('/nm/fraud/history?from=2000-01-01&to=2000-01-02')).data.total === 0);
+    check('fraud: bad trigger status -> 400', (await NM.patch('/nm/fraud/triggers/TRG-T1', { status: 'Done' })).status === 400);
+    r = await NM.patch('/nm/fraud/triggers/TRG-T1', { status: 'Under review', reviewer: 'Neeraj Kapoor' });
+    check('fraud: NM reviews a trigger', r.status === 200 && r.data.status === 'Under review' && r.data.reviewer === 'Neeraj Kapoor', r.data);
+    check('fraud: review is in the claim audit trail', JSON.stringify((await H.get(`/claims/${claimId}/audit`)).data).includes('Fraud trigger reviewed'));
+    raw = await NM.raw('GET', '/nm/fraud/history/export.csv');
+    const csv = raw.buf.toString();
+    check('fraud: Export CSV', raw.status === 200 && csv.includes('Date/Time,Claim,Trigger') && csv.includes('Duplicate Document') && csv.includes('Under review'), csv.slice(0, 200));
 
     // ---------- survey paybill ----------
     r = await H.get(`/claims/${claimId}/paybill`);

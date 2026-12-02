@@ -203,7 +203,7 @@ export const RESOURCES = [
     },
 ];
 
-function buildRouter(def) {
+export function buildRouter(def) {
     const router = Router();
     const editable = def.editable ?? Object.keys(def.spec);
     const editSpec = Object.fromEntries(Object.entries(def.spec).filter(([k]) => editable.includes(k)));

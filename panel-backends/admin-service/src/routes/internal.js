@@ -8,7 +8,10 @@ import {
     insertUser, setUserStatus, updateUser,
 } from '../models/userModel.js';
 import { findRole } from '../models/roleModel.js';
-import { findRecord, listRecords } from '../models/recordModel.js';
+import { findRecord, listRecords, updateRecord } from '../models/recordModel.js';
+import { getSetting, setSetting } from '../models/settingsModel.js';
+import { SHAPES } from './settings.js';
+import { RESOURCES, buildRouter } from './resources.js';
 import { findClaim } from '../models/claimModel.js';
 import { hashPassword, verifyPassword } from '../utils/password.js';
 import { auditEvent } from '../services/audit.js';
@@ -276,6 +279,38 @@ router.get('/triggers', (req, res) => {
     const all = listRecords('triggers');
     res.json(req.query.open === '1' ? all.filter((t) => t.status !== 'Cleared') : all);
 });
+
+// ---------- Fraud Triggers, edited by the National Manager in the call center portal ----------
+// Same data as Admin > Fraud Routing / Fraud Trigger Rules / Trigger History,
+// so a change made in either portal is what the claim pipeline uses.
+
+/** GET /api/v1/internal/fraud -> { routing: { matrix, safeguards }, rules, triggers } */
+router.get('/fraud', (_req, res) => {
+    const routing = getSetting('routing');
+    res.json({
+        routing: { matrix: routing.matrix ?? [], safeguards: routing.safeguards ?? [] },
+        rules: listRecords('fraudRules', { order: 'asc' }),
+        triggers: listRecords('triggers'),
+    });
+});
+
+/** PUT /api/v1/internal/fraud/routing { matrix, safeguards } */
+router.put('/fraud/routing', (req, res) => {
+    const body = req.body ?? {};
+    const stored = setSetting('routing', { ...getSetting('routing'), ...SHAPES.routing(body) });
+    res.json({ matrix: stored.matrix, safeguards: stored.safeguards });
+});
+
+/** POST /api/v1/internal/fraud-rules/publish -- every draft change goes live. */
+router.post('/fraud-rules/publish', (_req, res) => {
+    const drafts = listRecords('fraudRules', { order: 'asc' }).filter((r) => r.pending);
+    transaction(() => drafts.forEach((r) => updateRecord('fraudRules', r.id, { pending: false })));
+    res.json({ published: drafts.length, rules: listRecords('fraudRules', { order: 'asc' }) });
+});
+
+const resourceAt = (path) => RESOURCES.find((d) => d.path === path);
+router.use('/fraud-rules', buildRouter(resourceAt('/fraud-rules'))); // GET / POST / PATCH / DELETE
+router.use('/triggers', buildRouter(resourceAt('/triggers'))); // PATCH /:id { status, reviewer }
 
 /** GET /api/v1/internal/claims/:id -- the claim as the Admin portal sees it, plus its fraud triggers. */
 router.get('/claims/:id', (req, res) => {

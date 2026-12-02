@@ -107,3 +107,12 @@ export const openTriggers = () => call('GET', '/internal/triggers?open=1');
 
 /** POST /claims/ingest -- claims + communication logs. */
 export const ingest = (payload) => call('POST', '/claims/ingest', { body: payload });
+
+// ---- Fraud Triggers (National Manager): the Admin portal owns routing, rules and triggers ----
+export const fraudState = () => call('GET', '/internal/fraud');
+export const saveFraudRouting = (body, req) => call('PUT', '/internal/fraud/routing', { body, req });
+export const createFraudRule = (body, req) => call('POST', '/internal/fraud-rules', { body, req });
+export const updateFraudRule = (id, body, req) => call('PATCH', `/internal/fraud-rules/${encodeURIComponent(id)}`, { body, req });
+export const deleteFraudRule = (id, req) => call('DELETE', `/internal/fraud-rules/${encodeURIComponent(id)}`, { req });
+export const publishFraudRules = (req) => call('POST', '/internal/fraud-rules/publish', { body: {}, req });
+export const updateTrigger = (id, body, req) => call('PATCH', `/internal/triggers/${encodeURIComponent(id)}`, { body, req });

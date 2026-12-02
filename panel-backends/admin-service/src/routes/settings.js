@@ -39,7 +39,7 @@ const switches = (obj, keys, label) => {
 };
 
 /** Per document: validate and return what is stored. */
-const SHAPES = {
+export const SHAPES = {
     config: (v) => {
         const claimFlow = switches(v.claimFlow, ['recommendationEngine', 'autoApproval'], 'claimFlow');
         const approval = switches(v.approval, ['ila', 'fla'], 'approval');
