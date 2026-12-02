@@ -99,6 +99,13 @@ function checkPart(p, partial = false) {
         if (!/^\d{4,8}$/.test(String(p.hsnCode))) throw badRequest('HSN/SAC code must be 4-8 digits.');
         out.hsnCode = String(p.hsnCode);
     }
+    for (const k of ['depreciationPct', 'gstPct']) {
+        if (!(k in p)) continue;
+        if (p[k] === null || p[k] === '') { out[k] = null; continue; } // back to the standard rate
+        const n = Number(p[k]);
+        if (!Number.isFinite(n) || n < 0 || n > 100) throw badRequest(`${k === 'gstPct' ? 'GST' : 'Depreciation'} % must be between 0 and 100.`);
+        out[k] = Math.round(n * 100) / 100;
+    }
     if (!partial || 'imt23' in p) out.imt23 = p.imt23 === true || p.imt23 === 'Yes';
     for (const k of ['removeRefit', 'repairLabour', 'paintLabour']) {
         if (!(k in p)) continue;
@@ -139,7 +146,7 @@ router.delete(`${KIND_PATH}/parts/:partId`, canKind('edit'), (req, res) => {
     res.json(liabilityState(row, kind));
 });
 
-/** PATCH /api/v1/claims/:id/(liability|fla)/parts/:partId -- edit a row (material, action, allowed, remarks, price, labour, IMT 23). */
+/** PATCH /api/v1/claims/:id/(liability|fla)/parts/:partId -- edit a row (any field: part, material, action, allowed, remarks, HSN, price, Dep%, GST%, labour, IMT 23). */
 router.patch(`${KIND_PATH}/parts/:partId`, canKind('edit'), (req, res) => {
     const { kind } = req.params;
     const row = openClaim(req);

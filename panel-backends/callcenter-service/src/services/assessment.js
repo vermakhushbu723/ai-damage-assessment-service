@@ -112,7 +112,10 @@ export function computeLiability(doc, { ageMonths = null } = {}) {
     const metalRate = metalDepreciation(ageMonths);
     const parts = (doc.parts ?? []).map((p, i) => {
         const material = materialOf(p.material);
-        const rate = p.action === 'Replace' ? (material === 'Metal' ? metalRate : DEPRECIATION[material] ?? 0.5) : 0;
+        // Dep% / GST% of the row: what the handler typed in the table, else the IRDAI / standard rate.
+        const pctOf = (v) => (v === undefined || v === null || v === '' ? null : Math.max(0, Math.min(100, Number(v) || 0)) / 100);
+        const rate = pctOf(p.depreciationPct) ?? (p.action === 'Replace' ? (material === 'Metal' ? metalRate : DEPRECIATION[material] ?? 0.5) : 0);
+        const gst = pctOf(p.gstPct) ?? PARTS_GST;
         const price = p.partPrice || 0;
         // Labour of this part: what the handler entered, else the standard rate.
         const lab = (v, dflt) => (v === undefined || v === null || v === '' ? dflt : Math.max(0, Number(v) || 0));
@@ -122,12 +125,12 @@ export function computeLiability(doc, { ageMonths = null } = {}) {
         const depAmount = price * rate;
         const imtAmount = p.imt23 ? (price - depAmount) * IMT23_DEDUCTION : 0;
         const netAmount = price - depAmount - imtAmount;
-        const gstAmount = netAmount * PARTS_GST;
+        const gstAmount = netAmount * gst;
         const allowedRow = p.allowed === 'Allowed';
         return {
-            ...p, material, imt23: !!p.imt23, srNo: String(i + 1).padStart(2, '0'), depreciationPct: Math.round(rate * 100), _rate: rate,
+            ...p, material, imt23: !!p.imt23, srNo: String(i + 1).padStart(2, '0'), depreciationPct: r2(rate * 100), _rate: rate, _gst: gst,
             removeRefit, repairLabour, paintLabour,
-            depAmount: r2(depAmount), netAmount: r2(netAmount), gstPct: Math.round(PARTS_GST * 100), gstAmount: r2(gstAmount),
+            depAmount: r2(depAmount), netAmount: r2(netAmount), gstPct: r2(gst * 100), gstAmount: r2(gstAmount),
             totalAllowed: allowedRow ? r2(netAmount + gstAmount + removeRefit + repairLabour + paintLabour) : 0,
         };
     });
@@ -149,7 +152,14 @@ export function computeLiability(doc, { ageMonths = null } = {}) {
     };
     const groupLines = GROUPS.map((g) => ({ ...g, ...line(allowed.filter((p) => g.has(p.material))) })).filter((g) => g.always || g.gross);
     const partsBase = line(allowed);
-    const partsTax = { gross: partsBase.gross * PARTS_GST, depn: partsBase.depn * PARTS_GST, imt: partsBase.imt * PARTS_GST, net: partsBase.net * PARTS_GST };
+    // GST of each allowed part at its own GST% (a row's GST% can be changed in the table)
+    const taxOf = (f) => sum(allowed.map((p) => f(p) * p._gst));
+    const partsTax = {
+        gross: taxOf((p) => p.partPrice || 0),
+        depn: taxOf((p) => (p.partPrice || 0) * p._rate),
+        imt: taxOf((p) => (p.imt23 ? (p.partPrice || 0) * (1 - p._rate) * IMT23_DEDUCTION : 0)),
+    };
+    partsTax.net = partsTax.gross - partsTax.depn - partsTax.imt;
     const partsTotal = { gross: partsBase.gross + partsTax.gross, depn: partsBase.depn + partsTax.depn, imt: partsBase.imt + partsTax.imt, net: partsBase.net + partsTax.net };
 
     // ---- 2. Labour Cost Summary ----
@@ -192,7 +202,7 @@ export function computeLiability(doc, { ageMonths = null } = {}) {
     const row4 = (key, label, v, bold = false) => ({ key, label, values: [r2(v.gross), r2(v.depn), r2(v.imt), r2(v.net)], ...(bold ? { bold: true } : {}) });
     const COLS = ['Gross Ammount', 'Depn', 'IMT 23', 'Net Ammount'];
     return {
-        parts: parts.map(({ _rate, ...p }) => p),
+        parts: parts.map(({ _rate, _gst, ...p }) => p),
         ageMonths,
         metalDepreciationPct: Math.round(metalRate * 100),
         remarks: doc.summaryRemarks ?? '',
