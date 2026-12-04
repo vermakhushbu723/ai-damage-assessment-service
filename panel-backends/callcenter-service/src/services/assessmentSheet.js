@@ -1,8 +1,12 @@
-// Handler ILA / FLA "Generate Report": the Assessment Sheet PDF (Preliminary
-// Survey Report format: surveyor, insured, vehicle, loss, driver, commercial
-// vehicle details, parts & labour assessment, computations and the final
-// liability). Built with pdfkit, A4 landscape.
+// Handler ILA / FLA "Generate Report": the survey report PDF.
+// Page 1 (A4 portrait): "Private And Confidential Motor (INTERIM / FINAL)
+// Survey Report" -- company header (logo, contact details, QR code that opens
+// this report online), report id / date and the A-E summary tables.
+// Then the Assessment Sheet (A4 landscape): surveyor, insured, vehicle, loss,
+// driver, commercial vehicle details, parts & labour assessment, computations
+// and the final liability. Built with pdfkit.
 import PDFDocument from 'pdfkit';
+import QRCode from 'qrcode';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { LABOUR_GST, PAINT_MATERIAL_SHARE, PAINT_MATERIAL_DEPRECIATION } from '../constants.js';
@@ -13,6 +17,18 @@ const HEAD = '#dbe7ff';
 const LINE = '#9aa8bf';
 const INK = '#0f172a';
 const M = 24; // page margin
+const SOFT = '#e3edfb'; // light blue section rows of the cover page
+
+/** The company on the report header (iBima Assist). PAN / CIN appear once set in the env. */
+const COMPANY = {
+    name: 'iBima Assist',
+    legal: process.env.COMPANY_LEGAL_NAME || 'VroomSync Expertise Pvt Ltd',
+    address: process.env.COMPANY_ADDRESS || 'Pati Basant Vihar Colony, Near Garden, Purena, Krishak Nagar, Raipur, Chhattisgarh - 492012',
+    pan: process.env.COMPANY_PAN || '',
+    mobile: process.env.COMPANY_MOBILE || '+91 92013 25367',
+    email: process.env.COMPANY_EMAIL || 'info@ibimaassist.com',
+    web: process.env.COMPANY_WEBSITE || 'www.ibimaassist.com',
+};
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const num = (n) => r2(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -26,14 +42,16 @@ const date = (v) => {
 
 /**
  * Build the PDF as a Buffer.
- * @param {object} p { title, claim, intimation, details, surveyor, liability, generatedBy }
+ * @param {object} p { title, reportType ('INTERIM' | 'FINAL'), reportId, reportDate, draft, qrUrl, paymentTo,
+ *                    claim, intimation, details, surveyor, liability, generatedBy }
  */
-export function buildAssessmentSheet(p) {
-    const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: M, bufferPages: true, info: { Title: p.title, Author: 'IBima Assist' } });
+export async function buildAssessmentSheet(p) {
+    const qr = p.qrUrl ? await QRCode.toBuffer(p.qrUrl, { margin: 1, width: 240, errorCorrectionLevel: 'M' }) : null;
+    const doc = new PDFDocument({ size: 'A4', layout: 'portrait', margin: M, bufferPages: true, info: { Title: p.title, Author: COMPANY.name } });
     const chunks = [];
     doc.on('data', (c) => chunks.push(c));
     const done = new Promise((resolve) => doc.on('end', () => resolve(Buffer.concat(chunks))));
-    const W = doc.page.width - M * 2;
+    let W = doc.page.width - M * 2;
     const bottom = () => doc.page.height - M - 18;
     const ensure = (h) => { if (doc.y + h > bottom()) doc.addPage(); };
 
@@ -41,17 +59,6 @@ export function buildAssessmentSheet(p) {
     const d = p.details ?? {};
     const c = p.claim ?? {};
     const pick = (...keys) => { for (const k of keys) { const v = d[k] ?? i[k]; if (v !== undefined && v !== null && v !== '') return v; } return null; };
-
-    // ---------- header ----------
-    const top = doc.y;
-    if (existsSync(LOGO)) doc.image(LOGO, M, top, { height: 40 });
-    doc.font('Helvetica-Bold').fontSize(15).fillColor(BLUE).text('PRELIMINARY SURVEY REPORT', M, top + 4, { width: W, align: 'center' });
-    doc.font('Helvetica').fontSize(8.5).fillColor(INK).text(p.title, M, top + 23, { width: W, align: 'center' });
-    doc.fontSize(8).text(`Claim No: ${txt(c.claimNo)}   |   IBima Assist ID: ${txt(c.id)}`, M, top + 4, { width: W, align: 'right' });
-    doc.text(`Report Date: ${date(new Date())}`, M, top + 15, { width: W, align: 'right' });
-    doc.y = top + 48;
-    doc.moveTo(M, doc.y).lineTo(M + W, doc.y).lineWidth(1.2).strokeColor(BLUE).stroke();
-    doc.y += 6;
 
     // ---------- generic table ----------
     /**
@@ -108,9 +115,148 @@ export function buildAssessmentSheet(p) {
         table(cols, rows);
     };
 
+    // ================= page 1: survey report (portrait) =================
+    const s = p.surveyor ?? {};
+    {
+        const top = M;
+        const H = 92;
+        doc.rect(M, top, W, H).lineWidth(0.8).strokeColor(LINE).stroke();
+        // left: logo, name, address
+        const lw = W * 0.47;
+        let ly = top + 8;
+        // the logo is the "iBima Assist" wordmark
+        if (existsSync(LOGO)) doc.image(LOGO, M + 8, ly, { height: 26 });
+        else doc.font('Helvetica-Bold').fontSize(15).fillColor(BLUE).text(COMPANY.name, M + 8, ly + 4, { width: lw - 12, lineBreak: false });
+        doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#475569').text(COMPANY.legal, M + 8, ly + 29, { width: lw - 12, lineBreak: false });
+        ly += 41;
+        doc.font('Helvetica-Oblique').fontSize(7.5).fillColor(INK).text('Working without prejudice', M + 8, ly, { width: lw - 12 });
+        doc.font('Helvetica').fontSize(7.5).text(COMPANY.address, M + 8, doc.y + 1, { width: lw - 12 });
+        // middle: contact details
+        const mx = M + lw + 6;
+        const mw = W - lw - 100;
+        doc.moveTo(mx - 4, top + 8).lineTo(mx - 4, top + H - 8).lineWidth(0.5).strokeColor(LINE).stroke();
+        let my = top + 14;
+        const line = (label, value) => {
+            if (!value) return;
+            doc.font('Helvetica-Bold').fontSize(8).fillColor(INK).text(`${label} : `, mx + 4, my, { continued: true }).font('Helvetica').text(value, { width: mw - 8 });
+            my = doc.y + 4;
+        };
+        line('PAN', COMPANY.pan);
+        line('Mobile', COMPANY.mobile);
+        line('Email', COMPANY.email);
+        line('Web', COMPANY.web);
+        // right: QR code (opens this report)
+        if (qr) {
+            doc.image(qr, M + W - 88, top + 6, { width: 80, height: 80 });
+        }
+    }
+    doc.y = M + 92 + 8;
+    {
+        // title box
+        const y = doc.y;
+        const regn = pick('registrationNumber') ?? c.vehicleNo ?? '-';
+        const title = `Private And Confidential Motor (${p.reportType ?? 'INTERIM'}) Survey Report - Vehicle No. ${regn}`;
+        doc.font('Helvetica-Bold').fontSize(11);
+        const th = doc.heightOfString(title, { width: W - 16 });
+        doc.font('Helvetica').fontSize(7.8);
+        const disclaimer = 'This report is issued by us as licenced surveyors without prejudice, in respect of cause, nature & extent of loss / damage and subject to the terms & conditions of the Insurance policy.';
+        const dh = doc.heightOfString(disclaimer, { width: W - 16 });
+        const h = th + dh + 18;
+        doc.rect(M, y, W, h).lineWidth(0.8).strokeColor(LINE).stroke();
+        doc.font('Helvetica-Bold').fontSize(11).fillColor(BLUE).text(title, M + 8, y + 6, { width: W - 16, align: 'center' });
+        doc.font('Helvetica').fontSize(7.8).fillColor(INK).text(disclaimer, M + 8, y + 10 + th, { width: W - 16, align: 'center' });
+        doc.y = y + h;
+        // report id / date
+        const ry = doc.y;
+        doc.rect(M, ry, W, 20).lineWidth(0.8).strokeColor(LINE).stroke();
+        doc.font('Helvetica-Bold').fontSize(9).text(`Report ID : ${txt(p.reportId ?? c.id)}`, M + 8, ry + 6, { width: W / 2 - 8, lineBreak: false });
+        doc.text(`Date of Report : ${date(p.reportDate ?? new Date())}${p.draft ? '  (DRAFT)' : ''}`, M + W / 2, ry + 6, { width: W / 2 - 8, align: 'right', lineBreak: false });
+        doc.y = ry + 20 + 8;
+    }
+    {
+        const yes = (v) => {
+            if (v === true) return 'Yes';
+            if (v === false) return 'No';
+            return v;
+        };
+        const rc = pick('rcStatus', 'rcVerificationStatus');
+        const rcMp = pick('rcVerifiedFromMparivahan');
+        const rcText = rc ?? (rcMp ? (/^y/i.test(String(rcMp)) ? 'Verified (mParivahan)' : `Not verified (${rcMp})`) : null);
+        const place = [pick('placeOfSurvey'), pick('workshopName') ?? c.workshop, [i.workshopCity ?? i.incidentCity, i.workshopState ?? i.incidentState].filter(Boolean).join(', ')]
+            .filter(Boolean).join(' - ');
+        const blocks = [
+            [null, [
+                ['A1', 'Appointed By Insurer', c.insurerName ?? i.insurerName],
+                ['A2', 'Entrusted By', [pick('claimReportedBranch', 'policyIssueBranch'), c.insurerName ?? i.insurerName].filter(Boolean).join(', ') || null],
+                ['A3', 'Place of Survey', place || pick('placeOfIncident')],
+            ]],
+            [['B', 'Vehicle Details'], [
+                ['B1', 'RC Status', rcText],
+                ['B2', 'Vehicle Number', pick('registrationNumber') ?? c.vehicleNo],
+                ['B3', 'Fuel Used', pick('typeOfFuel', 'fuelType')],
+            ]],
+            [['C', 'Driver Details'], [
+                ['C1', 'Driving License Status', pick('licenseVerificationStatus', 'dlStatus') ?? (pick('driverLicenseNumber', 'drivingLicenseNumber', 'licenseNumber') ? `Licence No. ${pick('driverLicenseNumber', 'drivingLicenseNumber', 'licenseNumber')}` : null)],
+                ['C2', 'Nature Of License', pick('licenseClass', 'natureOfLicense', 'policyVehicleClass')],
+                ['C3', 'Was driver injured', yes(pick('driverInjured', 'anyInjury'))],
+            ]],
+            [['D', 'Physical Verification Details'], [
+                ['D1', 'Engine Number', pick('engineNumber', 'engineNo')],
+                ['D2', 'Chassis Number', pick('chassisNumber')],
+                ['D3', 'ODO Meter', pick('odometerReadings')],
+            ]],
+            [['E', 'Insured / Repairer Bank Details'], [
+                ['E1', 'Claim Payment To', p.paymentTo],
+            ]],
+        ];
+        const cw = [W * 0.08, W * 0.36, W * 0.56];
+        const rowH = 18;
+        const cell = (x, y, w, h, text, { bold = false, fill = null } = {}) => {
+            if (fill) doc.rect(x, y, w, h).fill(fill);
+            doc.rect(x, y, w, h).lineWidth(0.5).strokeColor(LINE).stroke();
+            doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(8.5).fillColor(INK).text(txt(text), x + 6, y + 5, { width: w - 12, height: h - 6, ellipsis: true });
+        };
+        for (const [head, rws] of blocks) {
+            if (head) {
+                const y = doc.y;
+                cell(M, y, cw[0], rowH, head[0], { bold: true, fill: SOFT });
+                cell(M + cw[0], y, cw[1] + cw[2], rowH, head[1], { bold: true, fill: SOFT });
+                doc.y = y + rowH;
+            }
+            for (const [code, label, value] of rws) {
+                const y = doc.y;
+                cell(M, y, cw[0], rowH, code);
+                cell(M + cw[0], y, cw[1], rowH, label);
+                cell(M + cw[0] + cw[1], y, cw[2], rowH, value, { bold: true });
+                doc.y = y + rowH;
+            }
+            doc.y += 6;
+        }
+        doc.y += 10;
+        doc.font('Helvetica-Bold').fontSize(9).fillColor(INK).text('For ' + COMPANY.name, M, doc.y, { width: W, align: 'right' });
+        doc.font('Helvetica').fontSize(8.5).text(txt(s.name ?? p.generatedBy), M, doc.y + 26, { width: W, align: 'right' });
+        doc.text('Surveyor & Loss Assessor', M, doc.y, { width: W, align: 'right' });
+        doc.font('Helvetica-Oblique').fontSize(9).text('(Issued without Prejudice)', M, doc.y + 18, { width: W, align: 'center' });
+    }
+
+    // ================= Assessment Sheet (landscape) =================
+    doc.options.layout = 'landscape';
+    doc.addPage();
+    W = doc.page.width - M * 2;
+    // ---------- header ----------
+    const top = doc.y;
+    if (existsSync(LOGO)) doc.image(LOGO, M, top, { height: 40 });
+    doc.font('Helvetica-Bold').fontSize(15).fillColor(BLUE).text('PRELIMINARY SURVEY REPORT', M, top + 4, { width: W, align: 'center' });
+    doc.font('Helvetica').fontSize(8.5).fillColor(INK).text(p.title, M, top + 23, { width: W, align: 'center' });
+    doc.fontSize(8).text(`Claim No: ${txt(c.claimNo)}   |   iBima Assist ID: ${txt(c.id)}`, M, top + 4, { width: W, align: 'right' });
+    doc.text(`Report Date: ${date(new Date())}`, M, top + 15, { width: W, align: 'right' });
+    doc.y = top + 48;
+    doc.moveTo(M, doc.y).lineTo(M + W, doc.y).lineWidth(1.2).strokeColor(BLUE).stroke();
+    doc.y += 6;
+
+
     // ---------- surveyor ----------
     section('SURVEYOR DETAILS');
-    const s = p.surveyor ?? {};
     grid([
         ['Surveyor Name', s.name], ['Surveyor Address', s.address], ['License No.', s.license],
         ['Insurer', c.insurerName ?? i.insurerName], ['Contact', s.contact], ['Report Date', date(new Date())],
@@ -256,8 +402,9 @@ export function buildAssessmentSheet(p) {
         doc.switchToPage(k);
         doc.page.margins.bottom = 0; // writing in the bottom margin must not open a new page
         const y = doc.page.height - M - 8;
+        W = doc.page.width - M * 2;
         doc.font('Helvetica').fontSize(7).fillColor('#64748b')
-            .text(`IBima Assist  ·  ${txt(c.claimNo)}  ·  Generated ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}`, M, y, { width: W, align: 'left', lineBreak: false })
+            .text(`${COMPANY.name}  ·  ${txt(c.claimNo)}  ·  Generated ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}`, M, y, { width: W, align: 'left', lineBreak: false })
             .text(`Page ${k - range.start + 1} of ${range.count}`, M, y, { width: W, align: 'right', lineBreak: false });
     }
     doc.end();

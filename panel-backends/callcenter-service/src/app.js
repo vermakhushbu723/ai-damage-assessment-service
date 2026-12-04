@@ -6,7 +6,7 @@ import claimsRouter from './routes/claims.js';
 import assignmentRouter from './routes/assignment.js';
 import documentsRouter, { filesRouter } from './routes/documents.js';
 import ilaRouter from './routes/ila.js';
-import settlementRouter from './routes/settlement.js';
+import settlementRouter, { publicReportRouter } from './routes/settlement.js';
 import communicationRouter from './routes/communication.js';
 import publicRouter from './routes/public.js';
 import surveyRouter from './routes/survey.js';
@@ -41,6 +41,7 @@ api.get('/health', (_req, res) => res.json({
 api.use('/auth', authRouter);
 api.use(filesRouter); // /files/:docId (signed links)
 api.use(publicRouter); // /s/:token (survey link, counts opens)
+api.use(publicReportRouter); // /report/:id/:kind (QR code on the Handler ILA / FLA report)
 api.use(surveyRouter); // /survey/:token (customer survey page: details, uploads, submit)
 
 // Signed in (each router checks the token + role permissions itself)

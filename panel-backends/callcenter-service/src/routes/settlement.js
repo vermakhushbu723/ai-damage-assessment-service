@@ -14,6 +14,7 @@ import { currentDocuments } from './documents.js';
 import { activeAssignment } from './assignment.js';
 import { sendPdf } from '../utils/pdf.js';
 import { buildAssessmentSheet } from '../services/assessmentSheet.js';
+import { reportLink, verifyReportLink } from '../services/reportLink.js';
 import { fmtDate, fmtDateTime, inr, inr2 } from '../utils/format.js';
 import { loadClaim } from './claims.js';
 
@@ -179,8 +180,20 @@ router.put(`${KIND_PATH}/charges`, canKind('edit'), (req, res) => {
     res.json(liabilityState(row, kind));
 });
 
-/** The Assessment Sheet (Preliminary Survey Report format) of the Handler ILA / FLA. */
-async function liabilityPdf(res, row, kind, user) {
+/** Who the claim is paid to (E1 on the report): the payee saved on the Payment step, else the repairer / insured. */
+function paymentTo(row) {
+    const saved = getDoc(row.id, 'payment');
+    const p = (saved?.payees ?? [])[0];
+    if (p?.payeeName) return `${p.payeeType ? `${p.payeeType} - ` : ''}${p.payeeName}`;
+    const i = parseJson(row.intimation, {});
+    return i.workshopName ? `Repairer - ${i.workshopName}` : 'Insured';
+}
+
+/**
+ * The survey report of the Handler ILA (INTERIM) / FLA (FINAL): cover page
+ * (company header with QR code, A-E details) then the Assessment Sheet.
+ */
+async function liabilityPdf(res, row, kind, user, { inline = false } = {}) {
     const liability = liabilityState(row, kind);
     const claim = toClaim(row);
     const a = activeAssignment(row.id, 'final') ?? activeAssignment(row.id, 'spot');
@@ -193,6 +206,12 @@ async function liabilityPdf(res, row, kind, user) {
     };
     const buf = await buildAssessmentSheet({
         title: `${KINDS[kind].title}${liability.status === 'Submitted' ? '' : ' (DRAFT)'}`,
+        reportType: kind === 'fla' ? 'FINAL' : 'INTERIM',
+        reportId: `${claim.id}/${kind === 'fla' ? 'FLA' : 'ILA'}`,
+        reportDate: liability.submittedAt ?? liability.reportGeneratedAt ?? null,
+        draft: liability.status !== 'Submitted',
+        qrUrl: reportLink(row.id, kind),
+        paymentTo: paymentTo(row),
         claim,
         intimation: claim.intimation,
         details: getDoc(row.id, 'details')?.values ?? {},
@@ -200,12 +219,27 @@ async function liabilityPdf(res, row, kind, user) {
         liability,
         generatedBy: user?.name ?? null,
     });
-    const file = `AssessmentSheet-${KINDS[kind].file}-${claim.claimNo}.pdf`.replace(/[^A-Za-z0-9._-]/g, '_');
+    const file = `SurveyReport-${KINDS[kind].file}-${claim.claimNo}.pdf`.replace(/[^A-Za-z0-9._-]/g, '_');
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${file}"`);
+    res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${file}"`);
     res.setHeader('Content-Length', buf.length);
     res.end(buf);
 }
+
+/**
+ * GET /api/v1/report/:id/(liability|fla)?sig= -- public (no sign-in): the QR
+ * code on the report opens the current report. Mounted before the signed-in routers.
+ */
+export const publicReportRouter = Router();
+publicReportRouter.get('/report/:id/:kind(liability|fla)', asyncHandler(async (req, res) => {
+    const { id, kind } = req.params;
+    if (!verifyReportLink(id, kind, req.query.sig)) return res.status(403).json({ detail: 'This report link is not valid.' });
+    const row = findClaimRow(id);
+    if (!row) throw notFound('Report not found.');
+    if (!(liabilityDoc(row.id, kind).parts ?? []).length) throw notFound('The report is not ready yet.');
+    res.setHeader('Cache-Control', 'no-store');
+    await liabilityPdf(res, row, kind, null, { inline: true });
+}));
 
 /** POST /api/v1/claims/:id/(liability|fla)/report -- "Generate Report": the PDF. */
 router.post(`${KIND_PATH}/report`, canKind(), asyncHandler(async (req, res) => {

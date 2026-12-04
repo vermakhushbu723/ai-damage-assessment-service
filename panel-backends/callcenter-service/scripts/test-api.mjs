@@ -539,7 +539,18 @@ try {
     raw = await H.raw('POST', `/claims/${claimId}/liability/report`);
     check('Generate Report -> PDF', raw.status === 200 && raw.buf.subarray(0, 5).toString() === '%PDF-');
     if (process.env.SAVE_SHEET) (await import('node:fs')).writeFileSync(process.env.SAVE_SHEET, raw.buf);
-    check('Assessment Sheet sections', raw.buf.length > 5000 && raw.headers?.get?.('content-disposition')?.includes('AssessmentSheet') !== false);
+    check('Survey report PDF (cover + assessment sheet)', raw.buf.length > 5000 && raw.headers.get('content-disposition').includes('SurveyReport-Handler-ILA'));
+    {
+        // The QR code on the report opens it without signing in (signed link).
+        const { createHmac } = await import('node:crypto');
+        const sig = createHmac('sha256', 'cc-secret:report').update(`${claimId}.liability`).digest('base64url').slice(0, 22);
+        let q = await fetch(`${CC}/report/${claimId}/liability?sig=${sig}`);
+        check('report QR link opens the PDF (no login)', q.status === 200 && q.headers.get('content-type') === 'application/pdf' && q.headers.get('content-disposition').startsWith('inline'));
+        q = await fetch(`${CC}/report/${claimId}/liability?sig=${sig.slice(0, -2)}xx`);
+        check('report QR link: bad signature refused', q.status === 403);
+        q = await fetch(`${CC}/report/${claimId}/fla?sig=${sig}`);
+        check('report QR link: signature is per report', q.status === 403);
+    }
     check('payment needs the FLA first', (await H.post(`/claims/${claimId}/payment/submit`)).status === 400);
     r = await H.post(`/claims/${claimId}/liability/submit`);
     check('Handler ILA submitted -> step done, stage FLA', r.status === 200 && r.data.status === 'Submitted' && (await H.get(`/claims/${claimId}`)).data.stage === 'fla', r.data);
