@@ -10,7 +10,7 @@ import { findClaimRow, toClaim, getDoc, putDoc, audit, completeStage, setClaimFi
 import { damageItems, aiEstimate, liabilityDoc, computeLiability as computeRaw, vehicleAgeMonths } from '../services/assessment.js';
 import { directory } from '../services/adminClient.js';
 import { syncClaim } from '../services/sync.js';
-import { currentDocuments } from './documents.js';
+import { currentDocuments, reportAttachments } from './documents.js';
 import { activeAssignment } from './assignment.js';
 import { sendPdf } from '../utils/pdf.js';
 import { buildAssessmentSheet } from '../services/assessmentSheet.js';
@@ -217,6 +217,7 @@ async function liabilityPdf(res, row, kind, user, { inline = false } = {}) {
         details: getDoc(row.id, 'details')?.values ?? {},
         surveyor,
         liability,
+        attachments: reportAttachments(row.id),
         generatedBy: user?.name ?? null,
     });
     const file = `SurveyReport-${KINDS[kind].file}-${claim.claimNo}.pdf`.replace(/[^A-Za-z0-9._-]/g, '_');

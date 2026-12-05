@@ -396,6 +396,49 @@ export async function buildAssessmentSheet(p) {
     doc.font('Helvetica').fontSize(8.5).text(txt(s.name ?? p.generatedBy), M, doc.y + 2, { width: W, align: 'right' });
     if (s.license) doc.text(`License No. ${s.license}`, M, doc.y, { width: W, align: 'right' });
 
+    // ---------- documents ----------
+    const att = p.attachments ?? { photos: [], docs: [] };
+    if ((att.docs ?? []).length) {
+        doc.addPage();
+        section('DOCUMENTS ON RECORD');
+        table(
+            [{ label: 'S.No', width: 0.06, align: 'center' }, { label: 'Document Type', width: 0.24 }, { label: 'File Name', width: 0.42 }, { label: 'Format', width: 0.12, align: 'center' }, { label: 'Uploaded On', width: 0.16 }],
+            att.docs.map((d, k) => [
+                String(k + 1), d.label, d.name,
+                (d.mime || '').split('/').pop().toUpperCase(),
+                date(d.uploadedAt),
+            ]),
+            { fontSize: 8, headSize: 8 },
+        );
+    }
+
+    // ---------- photographs ----------
+    const photos = att.photos ?? [];
+    if (photos.length) {
+        doc.addPage();
+        section('PHOTOGRAPHS');
+        const cols = 4;
+        const gap = 8;
+        const cellW = (W - gap * (cols - 1)) / cols;
+        const cellH = cellW * 0.72;
+        const capH = 11;
+        let col = 0;
+        let rowTop = doc.y + 2;
+        for (const ph of photos) {
+            if (col === cols) { col = 0; rowTop += cellH + capH + gap; }
+            if (rowTop + cellH + capH > bottom()) { doc.addPage(); section('PHOTOGRAPHS (contd.)'); rowTop = doc.y + 2; col = 0; }
+            const x = M + col * (cellW + gap);
+            doc.rect(x, rowTop, cellW, cellH).lineWidth(0.5).strokeColor(LINE).stroke();
+            try {
+                doc.image(ph.buf, x + 1, rowTop + 1, { fit: [cellW - 2, cellH - 2], align: 'center', valign: 'center' });
+            } catch {
+                doc.font('Helvetica').fontSize(7).fillColor('#94a3b8').text('image', x, rowTop + cellH / 2 - 4, { width: cellW, align: 'center' });
+            }
+            doc.font('Helvetica').fontSize(6.5).fillColor('#475569').text(ph.label, x + 1, rowTop + cellH + 2, { width: cellW - 2, align: 'center', lineBreak: false });
+            col += 1;
+        }
+    }
+
     // ---------- footer on every page ----------
     const range = doc.bufferedPageRange();
     for (let k = range.start; k < range.start + range.count; k++) {

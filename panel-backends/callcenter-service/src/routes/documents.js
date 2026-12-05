@@ -39,6 +39,24 @@ export const toDocument = (d) => ({
 export const currentDocuments = (claimId) =>
     db.prepare('SELECT * FROM documents WHERE claim_id = ? AND replaced_at IS NULL ORDER BY uploaded_at DESC, id DESC').all(claimId).map(toDocument);
 
+/**
+ * Photos (as image buffers) and the document list for the survey report PDF.
+ * PHOTO_TYPES are embedded as a photo grid; every current file is listed.
+ */
+export function reportAttachments(claimId) {
+    const rows = db.prepare('SELECT * FROM documents WHERE claim_id = ? AND replaced_at IS NULL ORDER BY doc_type, uploaded_at ASC, id ASC').all(claimId);
+    const PHOTO_TYPES = ['vehicle-photos', 'ai-damage', 'repair-photos'];
+    const photos = [];
+    for (const d of rows) {
+        if (PHOTO_TYPES.includes(d.doc_type) && /^image\/(jpeg|png)/i.test(d.mime)) {
+            const buf = readFile(claimId, d.stored_name);
+            if (buf) photos.push({ buf, label: DOC_TYPES[d.doc_type] ?? d.doc_type, name: d.file_name, uploadedAt: d.uploaded_at });
+        }
+    }
+    const docs = rows.map((d) => ({ label: DOC_TYPES[d.doc_type] ?? d.doc_type, name: d.file_name, mime: d.mime, size: d.size, uploadedBy: d.uploaded_by_name, uploadedAt: d.uploaded_at }));
+    return { photos, docs };
+}
+
 export function documentsState(claimId) {
     const files = currentDocuments(claimId);
     const types = Object.entries(DOC_TYPES).map(([type, label]) => {
