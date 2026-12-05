@@ -190,11 +190,37 @@ function paymentTo(row) {
 }
 
 /**
- * The survey report of the Handler ILA (INTERIM) / FLA (FINAL): cover page
- * (company header with QR code, A-E details) then the Assessment Sheet.
+ * The parts for the report: duplicate detections of the same part (e.g. the
+ * AI flagging "Front Bumper" many times) are collapsed so each part appears
+ * once. The first occurrence is kept; the report's totals are recomputed from
+ * the deduplicated list so the whole report stays consistent.
+ */
+function reportLiability(row, kind) {
+    const doc = liabilityDoc(row.id, kind);
+    const seen = new Set();
+    const parts = (doc.parts ?? []).filter((pt) => {
+        const key = String(pt.part ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+        if (!key) return true;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
+    const computed = computeLiability({ ...doc, parts }, row);
+    return {
+        kind,
+        status: doc.status ?? 'Draft',
+        submittedAt: doc.submittedAt ?? null,
+        reportGeneratedAt: doc.reportGeneratedAt ?? null,
+        ...computed,
+    };
+}
+
+/**
+ * The survey report of the Handler ILA (INTERIM) / FLA (FINAL): branded header
+ * with QR code, the assessment sheet, then documents and photographs.
  */
 async function liabilityPdf(res, row, kind, user, { inline = false } = {}) {
-    const liability = liabilityState(row, kind);
+    const liability = reportLiability(row, kind);
     const claim = toClaim(row);
     const a = activeAssignment(row.id, 'final') ?? activeAssignment(row.id, 'spot');
     const surveyor = {
