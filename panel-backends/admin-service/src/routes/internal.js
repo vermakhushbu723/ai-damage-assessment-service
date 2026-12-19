@@ -89,6 +89,7 @@ function portalUser(user, activeRoleKey) {
         branchId: branch?.id ?? null,
         branch: branch?.name ?? null,
         agentCode: user.extra?.agentCode ?? null,
+        workshopName: user.extra?.workshopName ?? null,
         status: user.status,
         platform: user.platform,
         mustChangePassword: user.mustChangePassword,

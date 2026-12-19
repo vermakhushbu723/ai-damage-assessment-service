@@ -195,6 +195,8 @@ try {
     await mk({ roleKey: 'external-surveyor', name: 'Ext Surveyor', userId: 'ext.sv', email: 'ext@test.in', employeeId: 'SUR-2001', contact: '9811000005', platform: 'mobile', city: 'Delhi', state: 'Delhi' });
     await mk({ roleKey: 'state-manager', name: 'Vikram Singh', userId: 'vikram.sm', email: 'vikram@test.in', employeeId: 'SM-1001', contact: '9811000006' });
     await mk({ roleKey: 'claim-handler', name: 'Mobile Only', userId: 'mobile.only', email: 'mo@test.in', employeeId: 'CH09', contact: '9811000007', platform: 'mobile' });
+    await mk({ roleKey: 'workshop', name: 'ABC Motors Workshop', userId: 'abc.ws', email: 'abcws@test.in', employeeId: 'WS01', contact: '9811000020', extra: { workshopName: 'ABC Motors' } });
+    await mk({ roleKey: 'workshop', name: 'Other Garage', userId: 'other.ws', email: 'otherws@test.in', employeeId: 'WS02', contact: '9811000021', extra: { workshopName: 'XYZ Garage' } });
     check('users created in Admin > Create Users', true);
 
     // ---------- sign-in ----------
@@ -862,6 +864,48 @@ try {
         check('admin removes the extra roles', r.status === 200 && r.data.roleKeys.length === 1, r.data);
         await new Promise((res) => setTimeout(res, 1200)); // user cache
         check('removed role falls back to the default role', (await SM.get('/handlers')).status === 403 && (await SM.get('/auth/me')).data?.user?.roleKey === 'call-center');
+    }
+
+    // ---------- Workshop app (role 'workshop': assigned claims, DMS uploads, submit) ----------
+    {
+        const intim = {
+            intimationSource: 'Call', callerName: 'WS Caller', callerContact: '9800000001',
+            insuredName: 'WS Insured', insuredContact: '9800000001', insurerName: 'HDFC Ergo',
+            policyNumber: 'POL-WS-1', registrationNumber: 'MH12WS0001', dateOfIncident: '2026-12-12',
+            incidentCity: 'Pune', workshopName: 'ABC Motors', natureOfLoss: 'Accident', lineOfBusiness: 'Motor',
+        };
+        let r = await AG2.post('/claims', { intimation: intim });
+        const wClaim = r.data.id;
+        r = await AG2.post(`/claims/${wClaim}/submit`, { intimation: intim });
+        check('workshop: call center assigns a claim to ABC Motors', r.status === 200 && r.data.status === 'Open', r.data);
+
+        r = await pub.post('/auth/login', { identifier: 'abc.ws', password: 'Temp@1234' });
+        check('workshop signs in -> role workshop', r.status === 200 && r.data.user.roleKey === 'workshop', r.data);
+        const WS = api(CC, r.data.token);
+        const OTHER = api(CC, (await pub.post('/auth/login', { identifier: 'other.ws', password: 'Temp@1234' })).data.token);
+
+        check('workshop profile carries its workshop name', (await WS.get('/workshop/me')).data?.workshop === 'ABC Motors');
+        r = await WS.get('/workshop/claims');
+        check('workshop sees its assigned claim', r.status === 200 && (r.data.claims ?? []).some((c) => c.id === wClaim), r.data);
+        check('other workshop does NOT see it', !(((await OTHER.get('/workshop/claims')).data.claims) ?? []).some((c) => c.id === wClaim));
+        check('call-center role cannot use workshop API -> 403', (await AG2.get('/workshop/claims')).status === 403);
+        check('workshop opens its claim', (await WS.get(`/workshop/claims/${wClaim}`)).status === 200);
+        check('other workshop cannot open it -> 404', (await OTHER.get(`/workshop/claims/${wClaim}`)).status === 404);
+
+        r = await WS.put(`/workshop/claims/${wClaim}/details`, { values: { odometerReadings: '45210', engineNumber: 'ENG123', chassisNumber: 'CHS123' } });
+        check('workshop saves owner/vehicle details', r.status === 200 && r.data.details.odometerReadings === '45210', r.data);
+
+        check('submit without any file -> 400', (await WS.post(`/workshop/claims/${wClaim}/submit`, {})).status === 400);
+        r = await WS.upload(`/workshop/claims/${wClaim}/documents/vehicle-photos`, PNG, 'image/png', 'front.png');
+        check('workshop uploads a vehicle photo to DMS', r.status === 201 && (r.data.files ?? []).some((f) => f.type === 'vehicle-photos'), r.data);
+        r = await WS.upload(`/workshop/claims/${wClaim}/documents/rc`, PDF, 'application/pdf', 'rc.pdf');
+        check('workshop uploads RC (PDF) to DMS', r.status === 201, r.data);
+        check('unknown document type -> 400', (await WS.upload(`/workshop/claims/${wClaim}/documents/nope`, PNG, 'image/png', 'x.png')).status === 400);
+
+        r = await WS.post(`/workshop/claims/${wClaim}/submit`, { recommendation: 'Approved', declarations: { customer: true, inspector: true } });
+        check('workshop submits the survey', r.status === 200 && r.data.ok === true && r.data.fileCount >= 2, r.data);
+        r = await WS.get(`/workshop/claims/${wClaim}`);
+        check('claim shows the workshop submission', r.data.submitted?.recommendation === 'Approved' && r.data.submitted.fileCount >= 2, r.data.submitted);
     }
 
     // ---------- account changes in the Admin portal apply at once ----------

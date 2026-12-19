@@ -129,7 +129,7 @@ export const surveyLabel = (k) => SURVEY_LABELS[k] ?? String(k).replace(/([a-z])
 const RECOMMENDATION = { pending: 'Pending', approved: 'Approved', rejected: 'Rejected' };
 
 /** "Survey Details" PDF saved in the claim's DMS when the customer submits. */
-function surveyPdf(row, survey) {
+export function surveyPdf(row, survey) {
     const pairs = (o) => Object.entries(o ?? {}).filter(([, v]) => v).map(([k, v]) => ({ cols: [surveyLabel(k), String(v)], size: 10 }));
     return buildPdf([
         { text: 'IBIMA ASSIST - CUSTOMER SURVEY DETAILS', size: 14, bold: true, align: 'center' },

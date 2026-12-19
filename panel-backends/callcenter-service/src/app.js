@@ -12,6 +12,7 @@ import publicRouter from './routes/public.js';
 import surveyRouter from './routes/survey.js';
 import approverRouter from './routes/approver.js';
 import fraudRouter from './routes/fraud.js';
+import workshopRouter from './routes/workshop.js';
 import { pendingCount } from './services/sync.js';
 import { aiConfigured } from './services/aiClient.js';
 import { gatewayConfigured } from './services/notifier.js';
@@ -53,6 +54,7 @@ api.use(settlementRouter); // /claims/:id/liability, /payment, /paybill
 api.use(communicationRouter); // /claims/:id/letters, /communications
 api.use(approverRouter); // /approver/dashboard, /approver/claims/:id/decision
 api.use(fraudRouter); // /nm/fraud (National Manager: routing, rules, simulator, trigger history)
+api.use(workshopRouter); // /workshop (Workshop app: assigned claims, DMS uploads, submit)
 
 api.use((_req, res) => res.status(404).json({ detail: 'Not found.' }));
 app.use('/api/v1', api);
