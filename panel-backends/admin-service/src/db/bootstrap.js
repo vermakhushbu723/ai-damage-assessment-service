@@ -53,6 +53,12 @@ export function bootstrap() {
             for (const role of PREINSPECTION_ROLES) if (!findRole(role.key)) insertRole({ ...role, isSystem: true });
             done.add('roles-preinspection');
         }
+        // Databases created before the Workshop app get the workshop role once.
+        if (!done.has('roles-workshop')) {
+            const ws = DEFAULT_ROLES.find((r) => r.key === 'workshop');
+            if (ws && !findRole('workshop')) insertRole({ ...ws, isSystem: true });
+            done.add('roles-workshop');
+        }
         for (const key of Object.keys(DEFAULT_SETTINGS)) {
             if (!settingExists(key)) setSetting(key, DEFAULT_SETTINGS[key]);
         }
