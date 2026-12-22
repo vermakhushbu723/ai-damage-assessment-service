@@ -8,6 +8,7 @@ import { findClaimRow, toClaim, toListItem, getDoc, putDoc, setClaimFields, audi
 import { storeDocument, uploadName, documentsState } from './documents.js';
 import { insertCommunication } from '../models/communicationModel.js';
 import { surveyPdf } from './survey.js';
+import { runSurveyAi, geminiConfigured, isRunning } from '../services/surveyAi.js';
 
 /**
  * Workshop app API (`/api/v1/workshop`). The workshop / garage that the call
@@ -43,9 +44,87 @@ function ownClaim(req) {
     return row;
 }
 
-/** GET /api/v1/workshop/me -- the signed-in workshop profile. */
+/** GET /api/v1/workshop/me -- the signed-in workshop profile (used by the app's Profile tab). */
 router.get('/workshop/me', (req, res) => {
-    res.json({ id: req.user.id, name: req.user.name, workshop: req.user.workshopName, roleKey: req.user.roleKey });
+    const u = req.user;
+    res.json({
+        id: u.id,
+        name: u.name,
+        workshop: u.workshopName,
+        roleKey: u.roleKey,
+        roleName: u.roleName ?? 'Workshop',
+        email: u.email ?? null,
+        contact: u.contact ?? u.mobile ?? null,
+        employeeId: u.employeeId ?? null,
+        userId: u.userId ?? null,
+    });
+});
+
+/**
+ * GET /api/v1/workshop/notifications -- the recent Communication History rows
+ * across all of this workshop's claims (used by the app's Notifications tab).
+ */
+router.get('/workshop/notifications', (req, res) => {
+    const rows = db
+        .prepare(`SELECT co.id, co.claim_id, co.type, co.tag, co.description, co.direction, co.channel, co.at, c.claim_no
+                  FROM communications co JOIN claims c ON c.id = co.claim_id
+                  WHERE c.status <> 'Draft' AND lower(trim(json_extract(c.intimation, '$.workshopName'))) = ?
+                  ORDER BY co.at DESC, co.id DESC LIMIT 60`)
+        .all(myWorkshop(req));
+    const notifications = rows.map((r) => ({
+        id: r.id,
+        claimId: r.claim_id,
+        claimNo: r.claim_no,
+        title: r.type,
+        tag: r.tag,
+        body: r.description,
+        direction: r.direction,
+        channel: r.channel,
+        at: r.at,
+    }));
+    res.json({ total: notifications.length, notifications });
+});
+
+/**
+ * POST /api/v1/workshop/claims/:id/ai-damage -- run the AI (Gemini) damage
+ * detection on this claim's vehicle photos (background). Returns the current
+ * status; the app polls GET to read the findings.
+ */
+router.post('/workshop/claims/:id/ai-damage', (req, res) => {
+    const row = ownClaim(req);
+    if (!geminiConfigured()) return res.status(200).json({ status: 'not-configured', message: 'AI damage detection is not configured on the server.' });
+    if (!isRunning(row.id)) runSurveyAi(row.id, { all: true }).catch(() => {});
+    res.status(202).json({ status: 'running' });
+});
+
+/** GET /api/v1/workshop/claims/:id/ai-damage -- AI damage findings for this claim. */
+router.get('/workshop/claims/:id/ai-damage', (req, res) => {
+    const row = ownClaim(req);
+    const ai = parseJson(row.link, {}).survey?.ai ?? null;
+    const items = db
+        .prepare("SELECT part, damage_type, severity, action, cost, confidence, box FROM damage_items WHERE claim_id = ? AND source = 'ai' AND deleted_at IS NULL ORDER BY id")
+        .all(row.id)
+        .map((d) => ({
+            part: d.part,
+            damageType: d.damage_type,
+            severity: d.severity,
+            action: d.action,
+            cost: d.cost,
+            confidence: d.confidence,
+            box: parseJson(d.box, null),
+        }));
+    const total = items.reduce((n, d) => n + (Number(d.cost) || 0), 0);
+    res.json({
+        configured: geminiConfigured(),
+        running: isRunning(row.id),
+        status: ai?.status ?? 'not-run',
+        photos: ai?.photos ?? 0,
+        done: ai?.done ?? 0,
+        damagesFound: ai?.damagesFound ?? items.length,
+        estimatedTotal: total,
+        damages: items,
+        updatedAt: ai?.finishedAt ?? ai?.updatedAt ?? null,
+    });
 });
 
 /** GET /api/v1/workshop/claims -- the open claims assigned to this workshop (dashboard). */
