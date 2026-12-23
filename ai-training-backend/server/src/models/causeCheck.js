@@ -8,7 +8,7 @@
 // an inspectable table, not a model's opinion.
 //
 // Extend CAUSE_TO_EXPECTED_PARTS with your own claims-ops taxonomy; keys
-// should match however "reported cause" is captured on your claim
+// "reported cause" is captured on your claim
 // intimation form (loosely matched here via substring so near-variants
 // still hit).
 
